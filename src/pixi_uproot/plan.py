@@ -10,10 +10,12 @@ from .analyze import PairResult
 from .manifest import Manifest, active_declarations
 from .model import Declaration
 
-# host/build: `pixi remove --host/--build` appear only in examples of the pixi docs, not in its
-# options, so such declarations go to the manual list.
+# `--host`/`--build` are missing from `pixi remove --help` but work (checked on pixi 0.86), with
+# --feature and --platform too.
 TABLE_FLAGS = {
     "dependencies": [],
+    "host-dependencies": ["--host"],
+    "build-dependencies": ["--build"],
     "pypi-dependencies": ["--pypi"],
     "project.dependencies": ["--pypi"],
     "project.optional-dependencies": ["--pypi"],
@@ -84,6 +86,7 @@ def flags_for(d: Declaration, all_decls: list[Declaration]) -> tuple[list[str] |
         and o.feature == d.feature
         and o.target_selector == d.target_selector
         and o.table != d.table
+        and TABLE_FLAGS.get(o.table) == TABLE_FLAGS[d.table]
     ]
     if same:
         return None, "same name in several tables of one feature; unclear which one pixi removes"

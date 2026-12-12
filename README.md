@@ -108,7 +108,7 @@ roots_hit = R ∩ affected
 | `[environments.<env>.…]` (inline in the environment) | yes | `--environment <env>` |
 | `[target.<platform>.…]` | yes | `--platform <platform>` |
 | `[target.linux/osx/win/unix.…]`, `"if(…)"` tables | yes | manual |
-| `[host-dependencies]`, `[build-dependencies]` | yes | manual: `pixi remove` documents no `--host/--build` option |
+| `[host-dependencies]`, `[build-dependencies]` | yes | `--host` / `--build` (not in `pixi remove --help`, checked on pixi 0.86) |
 | `[dev]` pointing at this manifest's `[package]` | its build/host/run dependencies | manual |
 | `[dev]` pointing at another package | no, diagnostic | — |
 | `{ path = "." }` (the workspace's own package, e.g. editable) | yes | manual: change the package's own dependencies |

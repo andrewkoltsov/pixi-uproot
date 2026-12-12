@@ -411,7 +411,7 @@ def test_environment_inline_dependencies(tmp_path, capsys):
     assert cmd["argv"][5:] == ["--pypi", "--environment", "docs", "--platform", "linux-64", "mike"]
 
 
-def test_host_build_and_duplicate_names_are_manual(tmp_path, capsys):
+def test_host_and_build_tables(tmp_path, capsys):
     manifest = """
     [workspace]
     channels = ["conda-forge"]
@@ -420,16 +420,45 @@ def test_host_build_and_duplicate_names_are_manual(tmp_path, capsys):
     zlib = "*"
     [host-dependencies]
     zlib = "*"
-    [build-dependencies]
+    [feature.tools.build-dependencies]
     cmake = "*"
+    [target.linux-64.build-dependencies]
+    ninja = "*"
+    [environments]
+    tools = ["tools"]
     """
-    envs = {"default": {"linux-64": [conda("zlib"), conda("cmake", depends=["zlib"])]}}
+    pkgs = [conda("zlib"), conda("cmake", depends=["zlib"]), conda("ninja", depends=["zlib"])]
+    envs = {"default": {"linux-64": [pkgs[0], pkgs[2]]}, "tools": {"linux-64": pkgs}}
     m = workspace(tmp_path, manifest, envs)
     code, doc = run_json(capsys, m, "zlib")
+    assert doc["plan"]["manual"] == []
+    argvs = sorted(c["argv"][5:] for c in doc["plan"]["commands"])
+    assert argvs == [
+        ["--build", "--feature", "tools", "cmake"],
+        ["--build", "--platform", "linux-64", "ninja"],
+        ["--host", "zlib"],
+        ["zlib"],
+    ]
+
+
+def test_same_pypi_name_in_two_tables_is_manual(tmp_path, capsys):
+    manifest = """
+    [project]
+    name = "demo"
+    version = "0.1"
+    dependencies = ["requests"]
+    [tool.pixi.workspace]
+    channels = ["conda-forge"]
+    platforms = ["linux-64"]
+    [tool.pixi.pypi-dependencies]
+    requests = "*"
+    """
+    envs = {"default": {"linux-64": [PY, pypi("requests", requires=["urllib3"]), pypi("urllib3")]}}
+    m = workspace(tmp_path, manifest, envs, name="pyproject.toml")
+    code, doc = run_json(capsys, m, "urllib3")
     assert doc["plan"]["commands"] == []
-    reasons = {x["declaration"]["toml_path"]: x["reason"] for x in doc["plan"]["manual"]}
-    assert set(reasons) == {"dependencies.zlib", "host-dependencies.zlib", "build-dependencies.cmake"}
-    assert "several tables" in reasons["dependencies.zlib"]
+    reasons = [x["reason"] for x in doc["plan"]["manual"]]
+    assert len(reasons) == 2 and all("several tables" in r for r in reasons)
 
 
 def test_dev_package_and_if_conditions(tmp_path, capsys):
