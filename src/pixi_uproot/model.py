@@ -76,6 +76,7 @@ class Declaration:
     target_selector: str | None
     toml_path: str
     environment: str | None = None  # set for dependencies declared inside [environments.<env>]
+    self_package: bool = False  # `{ path = "." }`: the workspace's own package
 
     def to_json(self) -> dict:
         return {

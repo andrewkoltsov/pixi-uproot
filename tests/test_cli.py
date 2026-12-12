@@ -490,3 +490,65 @@ def test_manifest_from_pixi_shell_env(tmp_path, tmp_path_factory, capsys, monkey
     monkeypatch.setenv("PIXI_PROJECT_MANIFEST", str(m))
     assert main(["libfoo", "--json"]) == 0
     assert json.loads(capsys.readouterr().out)["manifest"] == str(m)
+
+
+def test_conda_source_package(tmp_path, capsys):
+    # py-rattler 0.30 exposes no depends for source packages; they are read from the lock text.
+    manifest = """
+    [workspace]
+    channels = ["conda-forge"]
+    platforms = ["linux-64"]
+    [dependencies]
+    mylib = { path = "./mylib" }
+    """
+    m = workspace(tmp_path, manifest, {"default": {"linux-64": [conda("libfoo"), PY]}})
+    lock = tmp_path / "pixi.lock"
+    LockFile.from_path(lock).to_path(lock)  # v7: source packages are `conda_source` entries
+    text = lock.read_text()
+    text = text.replace(
+        "      linux-64:\n", "      linux-64:\n      - conda_source: mylib[0a1b2c3d] @ ./mylib\n", 1
+    )
+    text = text.replace(
+        "packages:\n- ",
+        "packages:\n- conda_source: mylib[0a1b2c3d] @ ./mylib\n  variants:\n    target_platform: linux-64\n"
+        '  depends:\n  - libfoo >=1\n  - "python >=3.10"\n  license: MIT\n- ',
+        1,
+    )
+    lock.write_text(text)
+    code, doc = run_json(capsys, m, "libfoo")
+    r = doc["results"][0]
+    assert r["roots_hit"][0]["paths"] == [["conda:mylib", "conda:libfoo"]]
+    assert {o["name"] for o in r["orphans"]} == {"python"}
+    assert doc["plan"]["commands"][0]["argv"][-1] == "mylib"
+
+
+def test_own_editable_package_is_not_removed(tmp_path, capsys):
+    manifest = """
+    [project]
+    name = "demo"
+    version = "0.1.0"
+    dependencies = ["requests>=2"]
+    [tool.pixi.workspace]
+    channels = ["conda-forge"]
+    platforms = ["linux-64"]
+    [tool.pixi.pypi-dependencies]
+    demo = { path = ".", editable = true }
+    """
+    pkgs = [
+        PY,
+        pypi("requests", requires=["urllib3"]),
+        pypi("urllib3"),
+        pypi("demo", requires=["requests>=2"]),
+    ]
+    m = workspace(tmp_path, manifest, {"default": {"linux-64": pkgs}}, name="pyproject.toml")
+    lock = tmp_path / "pixi.lock"
+    lock.write_text(
+        lock.read_text().replace("https://files.pythonhosted.org/packages/xx/demo-1.0-py3-none-any.whl", "./")
+    )
+    code, doc = run_json(capsys, m, "urllib3")
+    assert {h["node"]["name"] for h in doc["results"][0]["roots_hit"]} == {"demo", "requests"}
+    [cmd] = doc["plan"]["commands"]
+    assert cmd["argv"][-2:] == ["--pypi", "requests"]
+    assert [x["declaration"]["toml_path"] for x in doc["plan"]["manual"]] == [
+        "tool.pixi.pypi-dependencies.demo"
+    ]

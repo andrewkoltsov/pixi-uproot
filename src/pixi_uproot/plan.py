@@ -62,6 +62,8 @@ class Plan:
 
 def flags_for(d: Declaration, all_decls: list[Declaration]) -> tuple[list[str] | None, str]:
     """Flags for `pixi remove`, or (None, reason) if the declaration needs manual handling."""
+    if d.self_package:
+        return None, "the workspace's own package; change its own dependencies instead"
     if d.table.startswith("package."):
         return None, "declared in [package] and installed through [dev]; edit the manifest by hand"
     if d.table not in TABLE_FLAGS:

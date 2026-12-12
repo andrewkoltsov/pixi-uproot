@@ -42,6 +42,22 @@ class LockData:
     def __init__(self, path: Path) -> None:
         self.path = path
         self.lock = LockFile.from_path(path)
+        self._sources: tuple[dict, dict] | None = None
+
+    def source_packages(self, environment: str, platform: str) -> list[tuple[str, list[str]]]:
+        """Conda source packages of a pair as (name, depends).
+
+        py-rattler 0.30 exposes neither version nor depends of source packages, so they are
+        read from the lock file text.
+        """
+        if self._sources is None:
+            self._sources = parse_source_packages(self.path.read_text(encoding="utf-8"))
+        refs, depends = self._sources
+        out = []
+        for ref in refs.get((environment, platform), []):
+            name = ref.split(" @ ", 1)[0].split("[", 1)[0].strip()
+            out.append((name, depends.get(ref, [])))
+        return out
 
     def pairs(self) -> list[tuple[str, str]]:
         out = []
@@ -55,7 +71,9 @@ class LockData:
         plat = next(p for p in env.platforms() if str(p) == platform)
         conda = env.conda_repodata_records_for_platform(plat) or []
         pypi = env.pypi_packages_for_platform(plat) or []
-        return build_graph(conda, pypi, platform)
+        has_source = any(type(p).__name__ == "CondaLockedSourcePackage" for p in env.packages(plat) or [])
+        sources = self.source_packages(environment, platform) if has_source else []
+        return build_graph(conda, pypi, platform, sources)
 
 
 def marker_environment(platform: str, python_version: str | None) -> dict[str, str] | None:
@@ -80,7 +98,65 @@ def marker_environment(platform: str, python_version: str | None) -> dict[str, s
     }
 
 
-def build_graph(conda_records: list, pypi_records: list, platform: str) -> Graph:
+def _yaml_scalar(raw: str) -> str:
+    raw = raw.strip()
+    if raw.startswith('"'):
+        return json.loads(raw)
+    if raw.startswith("'") and raw.endswith("'"):
+        return raw[1:-1].replace("''", "'")
+    return raw
+
+
+def parse_source_packages(text: str) -> tuple[dict[tuple[str, str], list[str]], dict[str, list[str]]]:
+    """Line scan of pixi.lock v7 for `conda_source` entries.
+
+    Returns ((environment, platform) -> source refs, source ref -> depends).
+    """
+    refs: dict[tuple[str, str], list[str]] = {}
+    depends: dict[str, list[str]] = {}
+    section = None
+    env = plat = None
+    in_env_packages = False
+    current: str | None = None
+    in_depends = False
+    for line in text.splitlines():
+        if line and not line.startswith((" ", "-")):
+            section = line.rstrip(":")
+            continue
+        if section == "environments":
+            if line.startswith("  ") and not line.startswith("   ") and line.endswith(":"):
+                env, in_env_packages = _yaml_scalar(line.strip()[:-1]), False
+            elif line == "    packages:":
+                in_env_packages = True
+            elif line.startswith("    ") and not line.startswith("     "):
+                in_env_packages = False
+            elif in_env_packages and line.startswith("      ") and not line.startswith("      -"):
+                plat = _yaml_scalar(line.strip().rstrip(":"))
+            elif in_env_packages and line.startswith("      - conda_source: ") and env and plat:
+                refs.setdefault((env, plat), []).append(_yaml_scalar(line[len("      - conda_source: ") :]))
+        elif section == "packages":
+            if line.startswith("- "):
+                current = (
+                    _yaml_scalar(line[len("- conda_source: ") :])
+                    if line.startswith("- conda_source: ")
+                    else None
+                )
+                in_depends = False
+            elif current is None:
+                continue
+            elif line == "  depends:":
+                in_depends = True
+                depends[current] = []
+            elif in_depends and line.startswith("  - "):
+                depends[current].append(_yaml_scalar(line[4:]))
+            elif not line.startswith("    "):
+                in_depends = False
+    return refs, depends
+
+
+def build_graph(
+    conda_records: list, pypi_records: list, platform: str, sources: list[tuple[str, list[str]]] = ()
+) -> Graph:
     g = Graph()
     python_version: str | None = None
 
@@ -99,9 +175,14 @@ def build_graph(conda_records: list, pypi_records: list, platform: str) -> Graph
         if names:
             g.purls[node.key] = names
 
-    for r in conda_records:
-        src = ("conda", r.name.normalized)
-        for dep in r.depends:
+    for name, _ in sources:
+        node = Node("conda", name.lower(), "source")
+        g.nodes[node.key] = node
+
+    conda_deps = [(("conda", r.name.normalized), list(r.depends)) for r in conda_records]
+    conda_deps += [(("conda", name.lower()), deps) for name, deps in sources]
+    for src, deps in conda_deps:
+        for dep in deps:
             spec = MatchSpec(dep)
             if spec.name is None:
                 continue
@@ -116,7 +197,7 @@ def build_graph(conda_records: list, pypi_records: list, platform: str) -> Graph
                     Diagnostic(
                         "unresolved_dependency",
                         f"{dep!r} does not match any package in the pair",
-                        f"conda:{r.name.normalized}",
+                        f"conda:{src[1]}",
                         (src,),
                     )
                 )

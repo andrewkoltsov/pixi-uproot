@@ -170,7 +170,11 @@ def _add_deps(
             _add_deps(value, kind, feature, table, raw, f'{toml_prefix}."{raw}"', out, m, environment)
             continue
         name = canonicalize_name(raw) if kind == "pypi" else raw.lower()
-        out.append(Declaration(kind, name, feature, table, selector, f"{toml_prefix}.{raw}", environment))
+        path = value.get("path") if isinstance(value, dict) else None
+        is_self = path is not None and (m.path.parent / path).resolve() == m.path.parent.resolve()
+        out.append(
+            Declaration(kind, name, feature, table, selector, f"{toml_prefix}.{raw}", environment, is_self)
+        )
 
 
 def _read_pyproject_standard(data: dict, m: Manifest) -> None:
