@@ -60,6 +60,7 @@ Commands run one by one without a shell; pixi's output goes to stderr. If one fa
 skipped and the report lists what ran (no rollback; run again to get a fresh plan). Afterwards the
 new lock file is compared with the old one over every environment × platform: removed, added and
 changed packages, pairs that disappeared, and where a target is still present or newly appeared.
+Finally `pixi lock --check` runs again; if the workspace no longer passes it, the exit code is 1.
 
 ## Example
 
@@ -117,7 +118,7 @@ roots_hit = R ∩ affected
 | `[dev]` pointing at another package | no, diagnostic | — |
 | `{ path = "." }` (the workspace's own package, e.g. editable) | yes | manual: change the package's own dependencies |
 | conda source packages (`conda_source` in lock v7) | yes, depends read from the lock text | as declared |
-| `project.dependencies`, `project.optional-dependencies` | yes, environment markers evaluated per pair | `--pypi [--feature <group>]` |
+| `project.dependencies`, `project.optional-dependencies` | yes, environment markers evaluated per pair | `--pypi [--feature <group>]`; manual if the same name appears again in the list and not every entry is being removed, since `pixi remove` drops them all |
 | `[dependency-groups]` | yes | manual: `pixi remove` ignores the `default` group, leaves emptied groups referenced, and `include-group` widens the scope |
 | `conda-pypi-map` | not read: PyPI → conda without purls is matched by name | — |
 

@@ -14,6 +14,7 @@ pixi run test        # pytest; or: pip install -e . pytest ruff && pytest
 pixi run lint        # ruff check && ruff format --check
 pixi run build       # rattler-build noarch package into ./output
 UPROOT_CROSSCHECK="/path/to/pixi.toml::openssl,zstd" pytest tests/test_pixi_tree.py
+UPROOT_REAL_PIXI=1 pixi run pytest tests/test_real_pixi.py   # --apply on real pixi, needs network
 ```
 
 ## Layout
@@ -66,6 +67,8 @@ markers → `marker_undetermined`, `target_new` on a target swap, a Windows-capa
 Second review: PEP 508 markers of declarations evaluated per pair (`apply_declaration_markers`),
 markers evaluated with three-valued logic (`_eval_tree`, uses packaging's private `_markers`,
 falls back to "undetermined"), unreadable files exit 1 instead of a traceback.
+Third review: same-name requirements (pixi removes all by name) → manual; an undetermined root
+marker blocks; `pixi lock --check` after `--apply` (exit 1 if it fails).
 
 ## Next steps
 
