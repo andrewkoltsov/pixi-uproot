@@ -15,8 +15,11 @@ From a checkout, any of:
 
 ```bash
 uv tool install .            # or: pipx install .
-pixi run build && pixi global install --channel ./output --channel conda-forge pixi-uproot
+pixi run build && pixi global install --channel "$PWD/output" --channel conda-forge pixi-uproot
 ```
+
+The channel path must be absolute: `pixi global` resolves a relative one against
+`~/.pixi/manifests`.
 
 Then `pixi uproot --help`: pixi runs any `pixi-<name>` found on PATH as `pixi <name>`.
 
