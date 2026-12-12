@@ -112,13 +112,13 @@ roots_hit = R ∩ affected
 | `[environments.<env>.…]` (inline in the environment) | yes | `--environment <env>`; a note when this removes the last inline dependency of an environment that has nothing else, since pixi then drops the environment |
 | `[target.<platform>.…]` | yes | `--platform <platform>` |
 | `[target.linux/osx/win/unix.…]`, `"if(…)"` tables | yes | manual |
-| `[host-dependencies]`, `[build-dependencies]` | yes | `--host` / `--build` (not in `pixi remove --help`, checked on pixi 0.86) |
+| `[host-dependencies]`, `[build-dependencies]` | yes | `--host` / `--build` (not in `pixi remove --help`, checked on pixi 0.86); manual inside an environment, since pixi rejects them with `--environment` |
 | `[dev]` pointing at this manifest's `[package]` | its build/host/run dependencies | manual |
 | `[dev]` pointing at another package | no, diagnostic | — |
 | `{ path = "." }` (the workspace's own package, e.g. editable) | yes | manual: change the package's own dependencies |
 | conda source packages (`conda_source` in lock v7) | yes, depends read from the lock text | as declared |
 | `project.dependencies`, `project.optional-dependencies` | yes | `--pypi [--feature <group>]` |
-| `[dependency-groups]` | yes | `--pypi --feature <group>` |
+| `[dependency-groups]` | yes | manual: `pixi remove` ignores the `default` group, leaves emptied groups referenced, and `include-group` widens the scope |
 | `conda-pypi-map` | not read: PyPI → conda without purls is matched by name | — |
 
 Compilers that a pixi-build backend adds from `[package.build.config] compilers` are not in the
@@ -135,7 +135,7 @@ With pixi 0.86 (`tests/test_pixi_tree.py`): the conda part matches `pixi tree --
 prefix-dev/pixi, prefix-dev/rattler-build, Quantco/glum and Quantco/dataframely for openssl, zstd,
 libexpat, libcurl, urllib3, libxml2, libsqlite, libzlib, python, certifi, requests, numpy and
 setuptools in every environment × platform. The generated `pixi remove` flags (`--environment`,
-`--platform`, `--pypi --feature` for pixi tables, `project.*` and `[dependency-groups]`,
+`--platform`, `--pypi --feature` for pixi tables and `project.*`,
 `--host`/`--build`) were run on throwaway workspaces and edit exactly the table the plan names;
 `--apply` was run there and on a clone of glum, where the lock diff matched the predicted
 dependents and orphans.

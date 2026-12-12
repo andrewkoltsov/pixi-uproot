@@ -122,7 +122,16 @@ def _read_dev(dev: object, feature: str, toml_path: str, m: Manifest, environmen
         if path is not None and (m.path.parent / path).resolve() == m.path.parent.resolve():
             for d in m.package_declarations:
                 m.declarations.append(
-                    Declaration(d.kind, d.name, feature, d.table, d.target_selector, d.toml_path, environment)
+                    Declaration(
+                        d.kind,
+                        d.name,
+                        feature,
+                        d.table,
+                        d.target_selector,
+                        d.toml_path,
+                        environment,
+                        extras=d.extras,
+                    )
                 )
         else:
             m.diagnostics.append(
@@ -175,8 +184,19 @@ def _add_deps(
         name = canonicalize_name(raw) if kind == "pypi" else raw.lower()
         path = value.get("path") if isinstance(value, dict) else None
         is_self = path is not None and (m.path.parent / path).resolve() == m.path.parent.resolve()
+        extras = value.get("extras", []) if kind == "pypi" and isinstance(value, dict) else []
         out.append(
-            Declaration(kind, name, feature, table, selector, f"{toml_prefix}.{raw}", environment, is_self)
+            Declaration(
+                kind,
+                name,
+                feature,
+                table,
+                selector,
+                f"{toml_prefix}.{raw}",
+                environment,
+                is_self,
+                tuple(sorted(canonicalize_name(e) for e in extras if isinstance(e, str))),
+            )
         )
 
 
@@ -193,10 +213,24 @@ def _read_pyproject_standard(data: dict, m: Manifest) -> None:
                 f"project.optional-dependencies.{group}[{i}]",
                 m,
             )
-    for group, specs in data.get("dependency-groups", {}).items():
-        for i, spec in enumerate(specs):
+    groups = data.get("dependency-groups", {})
+
+    def add_group(feature: str, group: str, prefix: str, seen: tuple[str, ...]) -> None:
+        for i, spec in enumerate(groups.get(group, [])):
+            path = f"{prefix}[{i}]"
             if isinstance(spec, str):
-                _add_pep508(spec, group, "dependency-groups", f"dependency-groups.{group}[{i}]", m)
+                _add_pep508(spec, feature, "dependency-groups", path, m)
+            elif isinstance(spec, dict) and isinstance(spec.get("include-group"), str):
+                inc = spec["include-group"]
+                if inc in seen or inc not in groups:
+                    m.diagnostics.append(
+                        Diagnostic("unsupported_manifest_construct", f"cannot include group {inc!r}", path)
+                    )
+                else:
+                    add_group(feature, inc, f"{path}.{inc}", (*seen, inc))
+
+    for group in groups:
+        add_group(group, group, f"dependency-groups.{group}", (group,))
 
 
 def _add_pep508(spec: str, feature: str, table: str, toml_path: str, m: Manifest) -> None:
@@ -207,10 +241,23 @@ def _add_pep508(spec: str, feature: str, table: str, toml_path: str, m: Manifest
             Diagnostic("unsupported_manifest_construct", f"cannot parse requirement {spec!r}", toml_path)
         )
         return
-    m.declarations.append(Declaration("pypi", canonicalize_name(req.name), feature, table, None, toml_path))
+    extras = tuple(sorted(canonicalize_name(e) for e in req.extras))
+    m.declarations.append(
+        Declaration("pypi", canonicalize_name(req.name), feature, table, None, toml_path, extras=extras)
+    )
 
 
-INLINE_KEYS = {"dependencies", "pypi-dependencies", "host-dependencies", "build-dependencies", "target"}
+DEPENDENCY_TABLES = {"dependencies", "pypi-dependencies", "host-dependencies", "build-dependencies"}
+
+
+def _only_dependencies(env: dict) -> bool:
+    """True if an inline environment holds dependency tables and nothing else (targets included)."""
+    if not env or not set(env) <= DEPENDENCY_TABLES | {"target"}:
+        return False
+    targets = env.get("target", {})
+    return isinstance(targets, dict) and all(
+        isinstance(t, dict) and set(t) <= DEPENDENCY_TABLES for t in targets.values()
+    )
 
 
 def _read_environments(envs: object, prefix: str, m: Manifest) -> dict[str, list[str]]:
@@ -224,7 +271,7 @@ def _read_environments(envs: object, prefix: str, m: Manifest) -> dict[str, list
                 no_default = bool(value.get("no-default-feature", False))
                 # Newer pixi: dependencies declared inline in the environment.
                 _read_feature(value, "", f"{prefix}environments.{name}.", m, environment=name)
-                if value and set(value) <= INLINE_KEYS:
+                if name != DEFAULT and _only_dependencies(value):
                     m.inline_only_environments.add(name)
             else:
                 m.diagnostics.append(

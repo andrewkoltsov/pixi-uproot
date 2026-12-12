@@ -604,23 +604,94 @@ def test_note_when_inline_only_environment_disappears(tmp_path, capsys):
     assert note.startswith("environment solo ")
 
 
-def test_dependency_groups(tmp_path, capsys):
+def test_no_note_when_environment_keeps_other_settings(tmp_path, capsys):
+    manifest = """
+    [workspace]
+    channels = ["conda-forge"]
+    platforms = ["linux-64"]
+    [environments.solo.dependencies]
+    app = "*"
+    [environments.solo.target.linux-64.tasks]
+    hello = "echo hi"
+    [environments.default.dependencies]
+    app = "*"
+    """
+    pkgs = [conda("app", depends=["libfoo"]), conda("libfoo")]
+    m = workspace(tmp_path, manifest, {"default": {"linux-64": pkgs}, "solo": {"linux-64": pkgs}})
+    code, doc = run_json(capsys, m, "libfoo")
+    assert doc["plan"]["notes"] == []
+
+
+def test_dependency_groups_are_manual_and_follow_include_group(tmp_path, capsys):
     manifest = """
     [project]
     name = "demo"
     version = "0.1"
     [dependency-groups]
-    dev = ["requests"]
+    core = ["requests"]
+    dev = [{include-group = "core"}, "pytest"]
     [tool.pixi.workspace]
     channels = ["conda-forge"]
     platforms = ["linux-64"]
     [tool.pixi.environments]
+    core = ["core"]
     dev = ["dev"]
     """
     pkgs = [PY, pypi("requests", requires=["urllib3"]), pypi("urllib3")]
-    m = workspace(
-        tmp_path, manifest, {"default": {"linux-64": [PY]}, "dev": {"linux-64": pkgs}}, name="pyproject.toml"
-    )
+    envs = {"default": {"linux-64": [PY]}, "core": {"linux-64": pkgs}, "dev": {"linux-64": pkgs}}
+    m = workspace(tmp_path, manifest, envs, name="pyproject.toml")
     code, doc = run_json(capsys, m, "urllib3")
+    assert doc["plan"]["commands"] == []
+    paths = sorted(x["declaration"]["toml_path"] for x in doc["plan"]["manual"])
+    assert paths == ["dependency-groups.core[0]", "dependency-groups.dev[0].core[0]"]
+    hit = pair(doc, "dev", "linux-64")["roots_hit"][0]
+    assert hit["declarations"][0]["toml_path"] == "dependency-groups.dev[0].core[0]"
+
+
+def test_root_extras_activate_optional_dependencies(tmp_path, capsys):
+    manifest = """
+    [workspace]
+    channels = ["conda-forge"]
+    platforms = ["linux-64"]
+    [pypi-dependencies]
+    a = { version = "*", extras = ["Fast"] }
+    b = "*"
+    """
+    pkgs = [PY, pypi("a", requires=['d; extra == "fast"']), pypi("b", requires=["d"]), pypi("d")]
+    m = workspace(tmp_path, manifest, {"default": {"linux-64": pkgs}})
+    code, doc = run_json(capsys, m, "pypi:d")
     [cmd] = doc["plan"]["commands"]
-    assert cmd["argv"][5:] == ["--pypi", "--feature", "dev", "requests"]
+    assert cmd["argv"][-3:] == ["--pypi", "a", "b"]
+
+
+def test_root_extras_from_pep508(tmp_path, capsys):
+    manifest = """
+    [project]
+    name = "demo"
+    version = "0.1"
+    dependencies = ["a[fast]"]
+    [tool.pixi.workspace]
+    channels = ["conda-forge"]
+    platforms = ["linux-64"]
+    """
+    pkgs = [PY, pypi("a", requires=['d; extra == "fast"']), pypi("d")]
+    m = workspace(tmp_path, manifest, {"default": {"linux-64": pkgs}}, name="pyproject.toml")
+    code, doc = run_json(capsys, m, "pypi:d")
+    [cmd] = doc["plan"]["commands"]
+    assert cmd["argv"][-2:] == ["--pypi", "a"]
+
+
+def test_inline_host_dependencies_are_manual(tmp_path, capsys):
+    manifest = """
+    [workspace]
+    channels = ["conda-forge"]
+    platforms = ["linux-64"]
+    [environments.solo.host-dependencies]
+    zlib = "*"
+    """
+    envs = {"default": {"linux-64": []}, "solo": {"linux-64": [conda("zlib")]}}
+    m = workspace(tmp_path, manifest, envs)
+    code, doc = run_json(capsys, m, "zlib")
+    assert doc["plan"]["commands"] == []
+    [item] = doc["plan"]["manual"]
+    assert "--environment" in item["reason"]

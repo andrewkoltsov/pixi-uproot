@@ -122,7 +122,18 @@ def test_apply_blocked_when_lock_check_fails_offline(tmp_path, capsys, monkeypat
     code, doc = apply_json(capsys, m, "libfoo")
     assert code == 6
     [reason] = doc["apply"]["blocked"]
-    assert "needs the network" in reason and "Connection refused" in reason
+    assert "without the network" in reason and "Connection refused" in reason
+
+
+def test_apply_lock_check_keeps_pixi_error(tmp_path, capsys, monkeypatch, fake_pixi):
+    m = workspace(tmp_path, SHARED, shared_envs())
+    monkeypatch.setenv("FAKE_PIXI_LOCK_CHECK", "1")
+    monkeypatch.setenv(
+        "FAKE_PIXI_LOCK_CHECK_ERR", "Error: x feature 'nope' does not exist\n  at pixi.toml:12\na\nb"
+    )
+    code, doc = apply_json(capsys, m, "libfoo")
+    [reason] = doc["apply"]["blocked"]
+    assert "network" not in reason and "'nope'" in reason and "pixi.toml:12" in reason
 
 
 THREE_ROOTS = """

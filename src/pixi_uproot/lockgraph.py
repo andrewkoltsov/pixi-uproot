@@ -66,14 +66,15 @@ class LockData:
                 out.append((name, str(p)))
         return sorted(out)
 
-    def graph(self, environment: str, platform: str) -> Graph:
+    def graph(self, environment: str, platform: str, root_extras: dict[str, set[str]] | None = None) -> Graph:
+        """root_extras: PyPI name -> extras the manifest requests for it in this pair."""
         env = self.lock.environment(environment)
         plat = next(p for p in env.platforms() if str(p) == platform)
         conda = env.conda_repodata_records_for_platform(plat) or []
         pypi = env.pypi_packages_for_platform(plat) or []
         has_source = any(type(p).__name__ == "CondaLockedSourcePackage" for p in env.packages(plat) or [])
         sources = self.source_packages(environment, platform) if has_source else []
-        return build_graph(conda, pypi, platform, sources)
+        return build_graph(conda, pypi, platform, sources, root_extras)
 
 
 def marker_environment(platform: str, python_version: str | None) -> dict[str, str] | None:
@@ -155,7 +156,11 @@ def parse_source_packages(text: str) -> tuple[dict[tuple[str, str], list[str]], 
 
 
 def build_graph(
-    conda_records: list, pypi_records: list, platform: str, sources: list[tuple[str, list[str]]] = ()
+    conda_records: list,
+    pypi_records: list,
+    platform: str,
+    sources: list[tuple[str, list[str]]] = (),
+    root_extras: dict[str, set[str]] | None = None,
 ) -> Graph:
     g = Graph()
     python_version: str | None = None
@@ -208,7 +213,7 @@ def build_graph(
         g.nodes[node.key] = node
         pypi_reqs[node.key] = list(r.requires_dist or [])
 
-    _add_pypi_edges(g, pypi_reqs, marker_environment(platform, python_version))
+    _add_pypi_edges(g, pypi_reqs, marker_environment(platform, python_version), root_extras or {})
     return g
 
 
@@ -224,9 +229,11 @@ def resolve_pypi_name(g: Graph, name: str) -> tuple[NodeKey | None, bool]:
     return None, False
 
 
-def _add_pypi_edges(g: Graph, reqs: dict[NodeKey, list[str]], menv: dict[str, str] | None) -> None:
-    """Add PyPI edges, propagating activated extras to a fixed point."""
-    extras: dict[NodeKey, set[str]] = {k: set() for k in reqs}
+def _add_pypi_edges(
+    g: Graph, reqs: dict[NodeKey, list[str]], menv: dict[str, str] | None, root_extras: dict[str, set[str]]
+) -> None:
+    """Add PyPI edges, propagating activated extras (seeded from the manifest) to a fixed point."""
+    extras: dict[NodeKey, set[str]] = {k: set(root_extras.get(k[1], ())) for k in reqs}
     processed: dict[NodeKey, set[str]] = {}
     queue = deque(sorted(reqs))
     seen_diag: set[tuple] = set()

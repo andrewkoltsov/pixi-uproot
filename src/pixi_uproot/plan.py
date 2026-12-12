@@ -19,7 +19,14 @@ TABLE_FLAGS = {
     "pypi-dependencies": ["--pypi"],
     "project.dependencies": ["--pypi"],
     "project.optional-dependencies": ["--pypi"],
-    "dependency-groups": ["--pypi"],  # `--pypi --feature <group>`, checked on pixi 0.86
+}
+
+# Checked on pixi 0.86: `pixi remove --pypi --feature <group>` does edit [dependency-groups], but it
+# ignores the `default` group, leaves environments that select an emptied group dangling, and
+# `include-group` widens the scope beyond what we compute. Kept manual.
+MANUAL_TABLES = {
+    "dependency-groups": "pixi remove handles [dependency-groups] only partly (default group, "
+    "include-group, emptied groups); edit by hand",
 }
 
 
@@ -71,10 +78,14 @@ def flags_for(d: Declaration, all_decls: list[Declaration]) -> tuple[list[str] |
         return None, "the workspace's own package; change its own dependencies instead"
     if d.table.startswith("package."):
         return None, "declared in [package] and installed through [dev]; edit the manifest by hand"
+    if d.table in MANUAL_TABLES:
+        return None, MANUAL_TABLES[d.table]
     if d.table not in TABLE_FLAGS:
         return None, f"no `pixi remove` flag for table {d.table}"
     flags = list(TABLE_FLAGS[d.table])
     if d.environment is not None:
+        if d.table in ("host-dependencies", "build-dependencies"):
+            return None, "pixi remove rejects --environment together with --host/--build"
         flags += ["--environment", d.environment]
     elif d.feature != "default":
         flags += ["--feature", d.feature]

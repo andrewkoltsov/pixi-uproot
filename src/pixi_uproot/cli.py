@@ -103,16 +103,20 @@ def main(argv: list[str] | None = None) -> int:
     presence: dict[tuple[str, str], bool] = {}
     seen_keys: set[tuple[str, str]] = set()
     for e, p in all_pairs:
-        g = lock.graph(e, p)
+        if e not in manifest.environments:
+            decls, diags = [], []
+        else:
+            decls, diags = active_declarations(manifest, e, p)
+        root_extras: dict[str, set[str]] = {}
+        for d in decls:
+            if d.kind == "pypi" and d.extras:
+                root_extras.setdefault(d.name, set()).update(d.extras)
+        g = lock.graph(e, p, root_extras)
         keys = {k for t in targets for k in t.keys() if k in g.nodes}
         presence[(e, p)] = bool(keys)
         if (e, p) not in selected:
             continue
         seen_keys |= keys
-        if e not in manifest.environments:
-            decls, diags = [], []
-        else:
-            decls, diags = active_declarations(manifest, e, p)
         roots, bind_diags = bind_roots(g, decls)
         results.append(
             analyze_pair(
@@ -209,12 +213,13 @@ def run_apply(
     ok, err = lock_check(pixi, manifest_path)
     if not ok:
         # pixi 0.86: a lock that satisfies the manifest passes offline; anything else is re-solved,
-        # which needs the network, so a failure is either "not up-to-date" or a fetch error.
+        # which needs the network.
         if "not up-to-date" in err:
             reason = "pixi.lock is not up to date with the manifest (pixi lock --check)"
+        elif any(k in err for k in ("error sending request", "tcp connect", "Request failed")):
+            reason = f"`pixi lock --check` could not re-solve without the network: {err}"
         else:
-            tail = " ".join(line.strip() for line in err.splitlines()[-3:])
-            reason = f"`pixi lock --check` failed (re-solving needs the network): {tail}"
+            reason = f"`pixi lock --check` failed: {err}"
         state["blocked"] = [reason]
         emit()
         return EXIT_BLOCKED
