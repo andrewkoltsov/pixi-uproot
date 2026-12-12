@@ -229,3 +229,15 @@ def test_apply_text_output(tmp_path, tmp_path_factory, capsys, monkeypatch, fake
     assert "ok      pixi remove --no-install" in out
     assert "    - conda:libfoo 1.2.3 h1a2b3c_0" in out
     assert "Target removed from every pair." in out
+
+
+def test_diff_locks_reports_target_swap(tmp_path_factory):
+    from pixi_uproot.analyze import Target
+    from pixi_uproot.apply import diff_locks
+    from pixi_uproot.lockgraph import LockData
+
+    old = next_lock(tmp_path_factory, {"default": {"linux-64": [conda("d")]}})
+    new = next_lock(tmp_path_factory, {"default": {"linux-64": [conda("z")]}})
+    diff = diff_locks(LockData(old), LockData(new), [Target.parse("d"), Target.parse("z")])
+    assert diff.target_left == ["default/linux-64"]
+    assert diff.target_new == ["default/linux-64"]

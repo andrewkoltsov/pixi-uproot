@@ -98,7 +98,7 @@ def diff_locks(old: LockData, new: LockData, targets: list[Target]) -> LockDiff:
         d.pairs[f"{env}/{plat}"] = pd
         if target_keys & after.keys():
             d.target_left.append(f"{env}/{plat}")
-            if not target_keys & before.keys():
+            if target_keys & (after.keys() - before.keys()):  # a target that was not here before
                 d.target_new.append(f"{env}/{plat}")
     return d
 
