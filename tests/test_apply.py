@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import io
 import json
+import os
+import shutil
 import sys
 import textwrap
 from pathlib import Path
@@ -41,12 +43,19 @@ if args[0] == "remove":
 @pytest.fixture
 def fake_pixi(tmp_path_factory, monkeypatch):
     bindir = tmp_path_factory.mktemp("bin")
-    exe = bindir / "pixi"
-    exe.write_text(FAKE_PIXI.format(python=sys.executable))
-    exe.chmod(0o755)
+    script = bindir / "fake_pixi.py"
+    script.write_text(FAKE_PIXI.format(python=sys.executable))
+    if os.name == "nt":
+        (bindir / "pixi.cmd").write_text(f'@"{sys.executable}" "{script}" %*\n')
+    else:
+        exe = bindir / "pixi"
+        exe.write_text(script.read_text())
+        exe.chmod(0o755)
     log = bindir / "log.jsonl"
-    monkeypatch.setenv("PATH", f"{bindir}:/usr/bin:/bin")
+    monkeypatch.setenv("PATH", f"{bindir}{os.pathsep}{os.environ.get('PATH', '')}")
     monkeypatch.setenv("FAKE_PIXI_LOG", str(log))
+    found = shutil.which("pixi")
+    assert found is not None and Path(found).parent == bindir
 
     def calls() -> list[list[str]]:
         return [json.loads(x) for x in log.read_text().splitlines()] if log.exists() else []
