@@ -602,3 +602,25 @@ def test_note_when_inline_only_environment_disappears(tmp_path, capsys):
     assert len(doc["plan"]["commands"]) == 2
     [note] = doc["plan"]["notes"]
     assert note.startswith("environment solo ")
+
+
+def test_dependency_groups(tmp_path, capsys):
+    manifest = """
+    [project]
+    name = "demo"
+    version = "0.1"
+    [dependency-groups]
+    dev = ["requests"]
+    [tool.pixi.workspace]
+    channels = ["conda-forge"]
+    platforms = ["linux-64"]
+    [tool.pixi.environments]
+    dev = ["dev"]
+    """
+    pkgs = [PY, pypi("requests", requires=["urllib3"]), pypi("urllib3")]
+    m = workspace(
+        tmp_path, manifest, {"default": {"linux-64": [PY]}, "dev": {"linux-64": pkgs}}, name="pyproject.toml"
+    )
+    code, doc = run_json(capsys, m, "urllib3")
+    [cmd] = doc["plan"]["commands"]
+    assert cmd["argv"][5:] == ["--pypi", "--feature", "dev", "requests"]

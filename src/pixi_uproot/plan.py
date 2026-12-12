@@ -19,6 +19,7 @@ TABLE_FLAGS = {
     "pypi-dependencies": ["--pypi"],
     "project.dependencies": ["--pypi"],
     "project.optional-dependencies": ["--pypi"],
+    "dependency-groups": ["--pypi"],  # `--pypi --feature <group>`, checked on pixi 0.86
 }
 
 

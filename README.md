@@ -114,7 +114,7 @@ roots_hit = R ∩ affected
 | `{ path = "." }` (the workspace's own package, e.g. editable) | yes | manual: change the package's own dependencies |
 | conda source packages (`conda_source` in lock v7) | yes, depends read from the lock text | as declared |
 | `project.dependencies`, `project.optional-dependencies` | yes | `--pypi [--feature <group>]` |
-| `[dependency-groups]` | yes | manual |
+| `[dependency-groups]` | yes | `--pypi --feature <group>` |
 | `conda-pypi-map` | not read: PyPI → conda without purls is matched by name | — |
 
 Compilers that a pixi-build backend adds from `[package.build.config] compilers` are not in the
