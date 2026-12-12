@@ -45,6 +45,7 @@ class Plan:
     manual: list[tuple[Declaration, str]] = field(default_factory=list)
     exceeds_filter: bool = False
     apply_blockers: list[tuple[str, dict]] = field(default_factory=list)
+    notes: list[str] = field(default_factory=list)
 
     def to_json(self) -> dict:
         return {
@@ -59,6 +60,7 @@ class Plan:
             "manual": [{"declaration": d.to_json(), "reason": r} for d, r in self.manual],
             "exceeds_filter": self.exceeds_filter,
             "apply_blockers": [{"pair": p, **d} for p, d in self.apply_blockers],
+            "notes": self.notes,
         }
 
 
@@ -136,6 +138,15 @@ def build_plan(
             ScopeEntry(f"{e}/{p}", (e, p) in in_filter, target_presence.get((e, p), False)) for e, p in pairs
         ]
         plan.commands.append(Command(argv, ds, scope))
+
+    removed = {d.toml_path for c in plan.commands for d in c.declarations}
+    for env in sorted(manifest.inline_only_environments):
+        inline = [d.toml_path for d in manifest.declarations if d.environment == env]
+        if inline and set(inline) <= removed:
+            plan.notes.append(
+                f"environment {env} is defined only by the inline dependencies removed here: "
+                "pixi drops it from the manifest, and `pixi lock` then drops it from pixi.lock"
+            )
 
     plan.exceeds_filter = any(not s.in_filter for c in plan.commands for s in c.scope)
     return plan

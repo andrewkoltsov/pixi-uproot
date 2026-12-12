@@ -141,6 +141,8 @@ def to_text(results: list[PairResult], plan: Plan | None, warnings: list[str]) -
             out.append("    scope: " + ", ".join(parts))
         for d, reason in plan.manual:
             out.append(f"  manual: {decl_label(d)}: {reason}")
+        for n in plan.notes:
+            out.append(f"Note: {n}")
         if plan.exceeds_filter:
             out.append("Warning: commands also change pairs outside the -e/-p filter.")
         if plan.apply_blockers:

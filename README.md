@@ -105,7 +105,7 @@ roots_hit = R ∩ affected
 | --- | --- | --- |
 | `[dependencies]`, `[pypi-dependencies]` | yes | `pixi remove [--pypi]` |
 | `[feature.<f>.…]` | yes | `--feature <f>` |
-| `[environments.<env>.…]` (inline in the environment) | yes | `--environment <env>` |
+| `[environments.<env>.…]` (inline in the environment) | yes | `--environment <env>`; a note when this removes the last inline dependency of an environment that has nothing else, since pixi then drops the environment |
 | `[target.<platform>.…]` | yes | `--platform <platform>` |
 | `[target.linux/osx/win/unix.…]`, `"if(…)"` tables | yes | manual |
 | `[host-dependencies]`, `[build-dependencies]` | yes | `--host` / `--build` (not in `pixi remove --help`, checked on pixi 0.86) |

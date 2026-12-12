@@ -27,6 +27,9 @@ class Manifest:
     diagnostics: list[Diagnostic] = field(default_factory=list)
     # dependencies of [package] (pixi build); active where a [dev] table points at this package
     package_declarations: list[Declaration] = field(default_factory=list)
+    # environments defined only by inline dependency tables: pixi drops the environment from the
+    # manifest when the last of them is removed
+    inline_only_environments: set[str] = field(default_factory=set)
 
 
 def find_manifest(start: Path) -> Path | None:
@@ -207,6 +210,9 @@ def _add_pep508(spec: str, feature: str, table: str, toml_path: str, m: Manifest
     m.declarations.append(Declaration("pypi", canonicalize_name(req.name), feature, table, None, toml_path))
 
 
+INLINE_KEYS = {"dependencies", "pypi-dependencies", "host-dependencies", "build-dependencies", "target"}
+
+
 def _read_environments(envs: object, prefix: str, m: Manifest) -> dict[str, list[str]]:
     result: dict[str, list[str]] = {}
     if isinstance(envs, dict):
@@ -218,6 +224,8 @@ def _read_environments(envs: object, prefix: str, m: Manifest) -> dict[str, list
                 no_default = bool(value.get("no-default-feature", False))
                 # Newer pixi: dependencies declared inline in the environment.
                 _read_feature(value, "", f"{prefix}environments.{name}.", m, environment=name)
+                if value and set(value) <= INLINE_KEYS:
+                    m.inline_only_environments.add(name)
             else:
                 m.diagnostics.append(
                     Diagnostic(

@@ -581,3 +581,24 @@ def test_own_editable_package_is_not_removed(tmp_path, capsys):
     assert [x["declaration"]["toml_path"] for x in doc["plan"]["manual"]] == [
         "tool.pixi.pypi-dependencies.demo"
     ]
+
+
+def test_note_when_inline_only_environment_disappears(tmp_path, capsys):
+    manifest = """
+    [workspace]
+    channels = ["conda-forge"]
+    platforms = ["linux-64"]
+    [environments.solo.dependencies]
+    app = "*"
+    [environments.kept]
+    features = []
+    [environments.kept.dependencies]
+    app = "*"
+    """
+    pkgs = [conda("app", depends=["libfoo"]), conda("libfoo")]
+    envs = {"default": {"linux-64": []}, "solo": {"linux-64": pkgs}, "kept": {"linux-64": pkgs}}
+    m = workspace(tmp_path, manifest, envs)
+    code, doc = run_json(capsys, m, "libfoo")
+    assert len(doc["plan"]["commands"]) == 2
+    [note] = doc["plan"]["notes"]
+    assert note.startswith("environment solo ")
