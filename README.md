@@ -53,7 +53,7 @@ Nothing is written unless all of these hold: no blocking diagnostics, the comman
 `-e/-p`, every target was found and has a `conda:`/`pypi:` prefix where the name is ambiguous, no
 declaration needs manual changes, and `pixi lock --check` passes (offline if the lock satisfies
 the manifest; otherwise pixi re-solves, which needs the network). Uncommitted changes to the
-manifest or lock file give a warning. The manifest and lock file are hashed when the plan is built
+manifest or lock file give a warning. The manifest and lock file are hashed before they are read
 and checked again after confirmation.
 
 Commands run one by one without a shell; pixi's output goes to stderr. If one fails, the rest are

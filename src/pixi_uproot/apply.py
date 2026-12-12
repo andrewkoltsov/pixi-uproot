@@ -16,8 +16,11 @@ from .plan import Plan
 EXIT_DECLINED, EXIT_RESIDUAL, EXIT_BLOCKED = 4, 5, 6
 
 
-def sha256(path: Path) -> str:
-    return hashlib.sha256(path.read_bytes()).hexdigest()
+def sha256(path: Path) -> str | None:
+    try:
+        return hashlib.sha256(path.read_bytes()).hexdigest()
+    except FileNotFoundError:
+        return None
 
 
 def blockers(plan: Plan, missing: list[str], ambiguous: list[str]) -> list[str]:

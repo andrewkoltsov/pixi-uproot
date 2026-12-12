@@ -200,6 +200,22 @@ def test_apply_stale_inputs(tmp_path, capsys, monkeypatch, fake_pixi):
     assert [c[0] for c in fake_pixi()] == ["lock"]
 
 
+@pytest.mark.parametrize("which", ["pixi.toml", "pixi.lock"])
+def test_apply_inputs_changed_during_lock_check(tmp_path, capsys, monkeypatch, fake_pixi, which):
+    m = workspace(tmp_path, SHARED, shared_envs())
+    ran = []
+
+    def edit_then_ok(pixi, manifest):
+        f = tmp_path / which
+        f.write_text(f.read_text() + "\n# edited\n")
+        return True, ""
+
+    monkeypatch.setattr("pixi_uproot.cli.lock_check", edit_then_ok)
+    monkeypatch.setattr("pixi_uproot.cli.run_commands", lambda *a: ran.append(a))
+    assert main(["libfoo", "--manifest-path", str(m), "--apply", "-y"]) == 6
+    assert ran == []
+
+
 def test_json_apply_needs_yes(tmp_path, capsys):
     m = workspace(tmp_path, SHARED, shared_envs())
     assert main(["libfoo", "--manifest-path", str(m), "--apply", "--json"]) == 2

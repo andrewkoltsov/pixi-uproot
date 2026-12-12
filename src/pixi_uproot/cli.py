@@ -73,6 +73,9 @@ def main(argv: list[str] | None = None) -> int:
         print(f"error: {lock_path} not found; run `pixi lock` first", file=sys.stderr)
         return EXIT_ERROR
 
+    # Hashed before reading, so any later change (during analysis, `pixi lock --check` or the
+    # prompt) is caught before writing.
+    hashes = (sha256(manifest_path), sha256(lock_path))
     try:
         manifest = load_manifest(manifest_path)
         lock = LockData(lock_path)
@@ -155,7 +158,7 @@ def main(argv: list[str] | None = None) -> int:
     plan = build_plan(manifest, manifest_path, results, all_pairs, presence)
     if args.apply:
         return run_apply(
-            args, targets, manifest_path, lock_path, lock, results, plan, warnings, missing, ambiguous
+            args, targets, manifest_path, lock_path, lock, results, plan, warnings, missing, ambiguous, hashes
         )
     if args.json:
         print(to_json(target_strs, manifest_path, lock_path, results, plan, warnings))
@@ -167,7 +170,7 @@ def main(argv: list[str] | None = None) -> int:
 
 
 def run_apply(
-    args, targets, manifest_path, lock_path, lock, results, plan, warnings, missing, ambiguous
+    args, targets, manifest_path, lock_path, lock, results, plan, warnings, missing, ambiguous, hashes
 ) -> int:
     target_strs = [str(t) for t in targets]
     state: dict = {"blocked": None, "git_dirty": [], "execution": None, "diff": None}
@@ -227,7 +230,6 @@ def run_apply(
     state["git_dirty"] = git_dirty([manifest_path, lock_path])
     for f in state["git_dirty"]:
         print(f"warning: uncommitted changes in {f}", file=sys.stderr)
-    hashes = (sha256(manifest_path), sha256(lock_path))
 
     if not args.yes:
         print(
@@ -237,7 +239,7 @@ def run_apply(
         if sys.stdin.readline().strip().lower() not in ("y", "yes"):
             return EXIT_DECLINED
 
-    if (sha256(manifest_path), sha256(lock_path)) != hashes:
+    if (sha256(manifest_path), sha256(lock_path)) != hashes:  # sha256: None for a missing file
         state["blocked"] = ["manifest or pixi.lock changed after the plan was built; run again"]
         emit(lock_checked=True)
         return EXIT_BLOCKED
