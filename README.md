@@ -101,10 +101,10 @@ manifest; they show up in `unreachable_baseline` (informational, does not block)
 
 ## Checked on real workspaces
 
-The lock files of [prefix-dev/pixi](https://github.com/prefix-dev/pixi),
-[prefix-dev/rattler-build](https://github.com/prefix-dev/rattler-build) and
-[pavelzw/pixi-install-to-prefix](https://github.com/pavelzw/pixi-install-to-prefix) (lock v7, 10–51
-environment × platform pairs) run in 0.15–0.2 s with no blocking diagnostics.
+Run on the committed lock files (v7) of prefix-dev/pixi, prefix-dev/rattler-build,
+pavelzw/pixi-install-to-prefix, conda/rattler (and its py-rattler), Quantco/glum,
+Quantco/dataframely and Quantco/metalearners: 10–70 environment × platform pairs, 0.15–0.5 s per
+run, no blocking diagnostics. Not yet compared with `pixi tree` on them (no pixi in that sandbox).
 
 ## Development
 
@@ -124,6 +124,8 @@ UPROOT_CROSSCHECK="/path/to/pixi.toml::openssl,zstd" pytest tests/test_pixi_tree
 ```
 
 ## Decisions on the open questions of the spec
+
+The spec (in Russian) is in [docs/spec.md](docs/spec.md).
 
 - py-rattler 0.30 reads lock files v6 and v7 the same (`test_lock_v6_and_v7_same_result`).
 - py-rattler records have no `purls` attribute, but `RepoDataRecord.to_json()` includes them.
