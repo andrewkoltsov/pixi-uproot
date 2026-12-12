@@ -22,8 +22,9 @@ from .apply import (
     run_commands,
     sha256,
 )
-from .lockgraph import LockData, apply_declaration_markers, bind_roots
+from .lockgraph import LockData, apply_declaration_markers, bind_roots, resolve_pypi_name
 from .manifest import active_declarations, find_manifest, load_manifest
+from .model import Diagnostic
 from .plan import build_plan
 from .report import to_json, to_text
 
@@ -119,6 +120,7 @@ def main(argv: list[str] | None = None) -> int:
             if d.kind == "pypi" and d.extras:
                 root_extras.setdefault(d.name, set()).update(d.extras)
         g = lock.graph(e, p, root_extras)
+        diags = [_resolve_declaration_node(g, d) for d in diags]
         keys = {k for t in targets for k in t.keys() if k in g.nodes}
         presence[(e, p)] = bool(keys)
         if (e, p) not in selected:
@@ -173,11 +175,20 @@ def main(argv: list[str] | None = None) -> int:
     return EXIT_OK
 
 
+def _resolve_declaration_node(g, d):
+    """A declaration diagnostic names (pypi, name); point it at the node pixi installs for it."""
+    if len(d.nodes) == 1 and d.nodes[0][0] == "pypi":
+        key, _ = resolve_pypi_name(g, d.nodes[0][1])
+        if key is not None and key != d.nodes[0]:
+            return Diagnostic(d.code, d.message, d.source, (key,))
+    return d
+
+
 def run_apply(
     args, targets, manifest_path, lock_path, lock, results, plan, warnings, missing, ambiguous, hashes
 ) -> int:
     target_strs = [str(t) for t in targets]
-    state: dict = {"blocked": None, "git_dirty": [], "execution": None, "diff": None}
+    state: dict = {"blocked": None, "git_dirty": [], "execution": None, "diff": None, "after_check": None}
     diff_lines: list[str] = []
 
     def emit(lock_checked: bool = False) -> None:
@@ -269,7 +280,14 @@ def run_apply(
     diff = diff_locks(lock, new_lock, targets)
     state["diff"] = diff.to_json()
     diff_lines.extend(diff_text(diff))
+    # The plan guards against the known ways `pixi remove` breaks a workspace; this catches the rest.
+    ok, err = lock_check(pixi, manifest_path)
+    state["after_check"] = {"ok": ok, "error": err if not ok else ""}
+    if not ok:
+        diff_lines.append(f"ERROR: `pixi lock --check` fails after the commands; fix the manifest:\n{err}")
     emit(lock_checked=True)
+    if not ok:
+        return EXIT_ERROR
     return EXIT_RESIDUAL if diff.target_left else EXIT_OK
 
 

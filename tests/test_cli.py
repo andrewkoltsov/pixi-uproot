@@ -905,3 +905,99 @@ def test_unreadable_manifest_is_an_error_not_a_traceback(tmp_path, capsys, monke
     assert main(["libfoo", "--manifest-path", str(m)]) == 1
     assert main(["libfoo", "--manifest-path", str(m), "--apply", "-y"]) == 1
     assert "Permission denied" in capsys.readouterr().err
+
+
+NAMESAKE = """
+[project]
+name = "demo"
+version = "0.1"
+dependencies = [{deps}]
+[project.optional-dependencies]
+test = [{test}]
+[tool.pixi.workspace]
+channels = ["conda-forge"]
+platforms = ["linux-64"]
+[tool.pixi.feature.test.tasks]
+t = "true"
+[tool.pixi.environments]
+test = ["test"]
+"""
+
+
+@pytest.mark.parametrize(
+    "deps,test,target",
+    [
+        ("", "\"six; sys_platform == 'linux'\", \"six; sys_platform == 'win32'\"", "six"),
+        ("\"requests; sys_platform == 'linux'\", \"requests; sys_platform == 'win32'\"", "", "urllib3"),
+    ],
+)
+def test_namesakes_removed_by_name_are_manual(tmp_path, capsys, deps, test, target):
+    pkgs = [PY, pypi("six"), pypi("requests", requires=["urllib3"]), pypi("urllib3")]
+    m = workspace(
+        tmp_path,
+        NAMESAKE.format(deps=deps, test=test),
+        {"default": {"linux-64": pkgs}, "test": {"linux-64": pkgs}},
+        name="pyproject.toml",
+    )
+    code, doc = run_json(capsys, m, f"pypi:{target}")
+    assert doc["plan"]["commands"] == []
+    [item] = doc["plan"]["manual"]
+    assert "by name" in item["reason"] and "[1]" in item["reason"]
+    before = {f: (tmp_path / f).read_bytes() for f in ("pyproject.toml", "pixi.lock")}
+    assert main([f"pypi:{target}", "--manifest-path", str(m), "--apply", "-y"]) == 6
+    assert before == {f: (tmp_path / f).read_bytes() for f in ("pyproject.toml", "pixi.lock")}
+
+
+def test_namesakes_all_active_are_planned(tmp_path, capsys):
+    deps = "\"requests; sys_platform == 'linux'\", \"requests; python_version >= '3'\""
+    pkgs = [PY, pypi("requests", requires=["urllib3"]), pypi("urllib3")]
+    m = workspace(
+        tmp_path,
+        NAMESAKE.format(deps=deps, test=""),
+        {"default": {"linux-64": pkgs}, "test": {"linux-64": pkgs}},
+        name="pyproject.toml",
+    )
+    code, doc = run_json(capsys, m, "pypi:urllib3")
+    assert doc["plan"]["manual"] == []
+    [cmd] = doc["plan"]["commands"]
+    assert cmd["argv"][5:] == ["--pypi", "requests"]
+
+
+@pytest.mark.parametrize("decl,blocks", [("urllib3", True), ("six", False)])
+def test_unknown_marker_on_root_declaration(tmp_path, capsys, decl, blocks):
+    manifest = f"""
+    [project]
+    name = "demo"
+    version = "0.1"
+    dependencies = ["requests", "{decl}; platform_release == '999'"]
+    [tool.pixi.workspace]
+    channels = ["conda-forge"]
+    platforms = ["linux-64"]
+    """
+    pkgs = [PY, pypi("requests", requires=["urllib3"]), pypi("urllib3"), pypi("six")]
+    m = workspace(tmp_path, manifest, {"default": {"linux-64": pkgs}}, name="pyproject.toml")
+    code, doc = run_json(capsys, m, "pypi:urllib3")
+    [diag] = [d for d in doc["results"][0]["diagnostics"] if d["code"] == "marker_undetermined"]
+    assert diag["source"] == "project.dependencies[1]" and diag["blocks_apply"] is blocks
+    assert bool(doc["plan"]["apply_blockers"]) is blocks
+
+
+def test_unknown_marker_on_root_resolved_to_conda_via_purl(tmp_path, capsys):
+    manifest = """
+    [project]
+    name = "demo"
+    version = "0.1"
+    dependencies = ["requests", "urllib3; platform_release == '999'"]
+    [tool.pixi.workspace]
+    channels = ["conda-forge"]
+    platforms = ["linux-64"]
+    """
+    pkgs = [
+        PY,
+        pypi("requests", requires=["urllib3"]),
+        conda("urllib3-conda", purls=["pkg:pypi/urllib3@2.0"]),
+    ]
+    m = workspace(tmp_path, manifest, {"default": {"linux-64": pkgs}}, name="pyproject.toml")
+    code, doc = run_json(capsys, m, "conda:urllib3-conda")
+    [diag] = [d for d in doc["results"][0]["diagnostics"] if d["code"] == "marker_undetermined"]
+    assert diag["blocks_apply"] is True

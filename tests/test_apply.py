@@ -24,6 +24,8 @@ with open(os.environ["FAKE_PIXI_LOG"], "a") as f:
     f.write(json.dumps(args) + "\\n")
 if args[:2] == ["lock", "--check"]:
     print(os.environ.get("FAKE_PIXI_LOCK_CHECK_ERR", ""), file=sys.stderr)
+    if os.path.exists(os.environ["FAKE_PIXI_LOG"] + ".n"):  # after a remove
+        sys.exit(int(os.environ.get("FAKE_PIXI_LOCK_CHECK_AFTER", "0")))
     sys.exit(int(os.environ.get("FAKE_PIXI_LOCK_CHECK", "0")))
 if args[0] == "remove":
     counter = os.environ["FAKE_PIXI_LOG"] + ".n"
@@ -272,3 +274,26 @@ def test_diff_locks_reports_target_swap(tmp_path_factory):
     diff = diff_locks(LockData(old), LockData(new), [Target.parse("d"), Target.parse("z")])
     assert diff.target_left == ["default/linux-64"]
     assert diff.target_new == ["default/linux-64"]
+
+
+def test_apply_fails_when_workspace_breaks_after_commands(
+    tmp_path, tmp_path_factory, capsys, monkeypatch, fake_pixi
+):
+    m = workspace(tmp_path, SHARED, shared_envs())
+    monkeypatch.setenv("FAKE_PIXI_NEXT_LOCK", str(next_lock(tmp_path_factory, without_libfoo())))
+    monkeypatch.setenv("FAKE_PIXI_LOCK_CHECK_AFTER", "1")
+    monkeypatch.setenv("FAKE_PIXI_LOCK_CHECK_ERR", "The feature 'test' is not defined in the manifest")
+    code, doc = apply_json(capsys, m, "libfoo")
+    assert code == 1
+    assert doc["apply"]["after_check"] == {
+        "ok": False,
+        "error": "The feature 'test' is not defined in the manifest",
+    }
+    assert [c[:2] for c in fake_pixi()][-1] == ["lock", "--check"]
+
+
+def test_apply_ok_reports_after_check(tmp_path, tmp_path_factory, capsys, monkeypatch, fake_pixi):
+    m = workspace(tmp_path, SHARED, shared_envs())
+    monkeypatch.setenv("FAKE_PIXI_NEXT_LOCK", str(next_lock(tmp_path_factory, without_libfoo())))
+    code, doc = apply_json(capsys, m, "libfoo")
+    assert code == 0 and doc["apply"]["after_check"]["ok"] is True

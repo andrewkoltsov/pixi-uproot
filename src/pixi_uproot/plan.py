@@ -141,6 +141,10 @@ def build_plan(
         else:
             planned[path] = tuple(flags)
 
+    for path, reason in sorted(_removed_by_name_too(manifest, planned).items()):
+        del planned[path]
+        plan.manual.append((decls[path], reason))
+
     for path, reason in sorted(_would_vanish(manifest, set(planned)).items()):
         del planned[path]
         plan.manual.append((decls[path], reason))
@@ -160,6 +164,27 @@ def build_plan(
 
     plan.exceeds_filter = any(not s.in_filter for c in plan.commands for s in c.scope)
     return plan
+
+
+def _removed_by_name_too(manifest: Manifest, planned: dict[str, tuple[str, ...]]) -> dict[str, str]:
+    """`pixi remove` addresses a table by name: every requirement of that name in the table goes,
+    e.g. both `six; sys_platform == 'darwin'` and `six; sys_platform == 'win32'`. A planned
+    declaration whose namesakes are not all planned would take them with it. toml path -> reason."""
+    out: dict[str, str] = {}
+    by_key: dict[tuple, list[str]] = defaultdict(list)
+    for d in manifest.declarations:
+        flags, _ = flags_for(d, manifest.declarations)
+        if flags is not None:
+            by_key[(tuple(flags), d.name)].append(d.toml_path)
+    for path, flags in planned.items():
+        d = next(x for x in manifest.declarations if x.toml_path == path)
+        kept = [p for p in by_key[(flags, d.name)] if p not in planned]
+        if kept:
+            out[path] = (
+                f"pixi removes every {d.name} requirement of this table by name, also {', '.join(kept)}, "
+                "which the plan keeps; edit by hand"
+            )
+    return out
 
 
 def _would_vanish(manifest: Manifest, removed: set[str]) -> dict[str, str]:

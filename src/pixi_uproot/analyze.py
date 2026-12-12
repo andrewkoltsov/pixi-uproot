@@ -175,5 +175,6 @@ def _blocks(d: Diagnostic, affected: set[NodeKey], before: set[NodeKey]) -> bool
     if d.code == "unresolved_dependency":
         return bool(d.nodes) and d.nodes[0] in (affected | before)
     if d.code in ("marker_undetermined", "pypi_conda_by_name"):
-        return len(d.nodes) == 2 and d.nodes[1] in affected
+        # edge diagnostics carry (src, dst); a root declaration's marker carries its own node
+        return bool(d.nodes) and d.nodes[-1] in affected
     return False
