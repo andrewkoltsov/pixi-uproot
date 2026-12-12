@@ -46,8 +46,10 @@ Checked locally with pixi 0.86.0 (`~/.pixi/bin`); scratch workspaces live in `.t
 - `pixi tree --json --invert`: format as assumed; no match → exit 1, "no packages match" in stderr.
   The pattern also matches PyPI packages (`kind: pypi`).
 - `pixi remove`: `--environment` (inline `[environments.<env>.dependencies]`), `--platform`,
-  `--pypi --feature` (pixi tables, `project.optional-dependencies`, `[dependency-groups]`) and the
-  undocumented `--host`/`--build` hit exactly the expected table. Removing the last inline
+  `--pypi --feature` (pixi tables, `project.optional-dependencies`) and the undocumented
+  `--host`/`--build` hit exactly the expected table. `--host/--build` with `--environment` are
+  rejected (manual). `[dependency-groups]` stay manual: pixi ignores the `default` group and
+  leaves emptied groups referenced; `include-group` is expanded for analysis. Removing the last inline
   dependency of an environment that has nothing else drops the environment from the manifest,
   but `pixi remove` leaves it in pixi.lock (the plan says so in a note).
 - `pixi lock --check`: exit 1 with "lock file not up-to-date"; offline OK when the lock satisfies
@@ -57,6 +59,10 @@ Checked locally with pixi 0.86.0 (`~/.pixi/bin`); scratch workspaces live in `.t
 - `pixi global install` needs an absolute channel path (`"$PWD/output"`).
 - `--apply` checked on throwaway workspaces and a glum clone: run, decline, block outside the
   filter (6), manifest changed before confirmation (6).
+
+Codex reviews (2026-12-12, `.review/` is Andrey's, gitignored) led to: root PyPI extras seeded
+into the graph, hashes taken before reading for `--apply`, `platform_release`/`platform_version`
+markers → `marker_undetermined`, `target_new` on a target swap, a Windows-capable fake pixi.
 
 ## Next steps
 
