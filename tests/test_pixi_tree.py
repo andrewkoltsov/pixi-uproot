@@ -57,7 +57,11 @@ def pixi_tree_conda(manifest: Path, env: str, platform: str, name: str) -> set[s
         for child in node.get("required_by", []):
             walk(child)
 
-    for root in json.loads(proc.stdout):
+    # The pattern also matches a PyPI package of the same name; only a conda root counts.
+    roots = [r for r in json.loads(proc.stdout) if r.get("kind") == "conda"]
+    if not roots:
+        return None
+    for root in roots:
         walk(root)
     return found
 
