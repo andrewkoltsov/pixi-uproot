@@ -75,10 +75,12 @@ class Declaration:
     table: str  # dependencies | host-dependencies | build-dependencies | pypi-dependencies | ...
     target_selector: str | None
     toml_path: str
+    environment: str | None = None  # set for dependencies declared inside [environments.<env>]
 
     def to_json(self) -> dict:
         return {
-            "feature": self.feature,
+            "environment": self.environment,
+            "feature": self.feature or None,
             "table": self.table,
             "target_selector": self.target_selector,
             "toml_path": self.toml_path,

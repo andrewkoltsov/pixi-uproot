@@ -92,7 +92,9 @@ def build_graph(conda_records: list, pypi_records: list, platform: str) -> Graph
             python_version = str(r.version)
         purls = json.loads(r.to_json()).get("purls") or []
         names = {
-            canonicalize_name(p.split("/", 1)[1].split("@")[0]) for p in purls if p.startswith("pkg:pypi/")
+            canonicalize_name(re.split(r"[@?#]", p[len("pkg:pypi/") :])[0])
+            for p in purls
+            if p.startswith("pkg:pypi/")
         }
         if names:
             g.purls[node.key] = names

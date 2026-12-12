@@ -8,7 +8,7 @@ dynamic = ["version"]
 description = "pixi extension: what pulls a package into the workspace and what removing it would touch"
 readme = "README.md"
 requires-python = ">=3.11"
-dependencies = ["py-rattler>=0.30", "packaging>=23"]
+dependencies = ["py-rattler>=0.30", "packaging>=23", "tomli>=2.4"]
 
 [project.scripts]
 pixi-uproot = "pixi_uproot.cli:main"

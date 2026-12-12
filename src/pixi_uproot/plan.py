@@ -10,10 +10,10 @@ from .analyze import PairResult
 from .manifest import Manifest, active_declarations
 from .model import Declaration
 
+# host/build: `pixi remove --host/--build` appear only in examples of the pixi docs, not in its
+# options, so such declarations go to the manual list.
 TABLE_FLAGS = {
     "dependencies": [],
-    "host-dependencies": ["--host"],
-    "build-dependencies": ["--build"],
     "pypi-dependencies": ["--pypi"],
     "project.dependencies": ["--pypi"],
     "project.optional-dependencies": ["--pypi"],
@@ -62,13 +62,17 @@ class Plan:
 
 def flags_for(d: Declaration, all_decls: list[Declaration]) -> tuple[list[str] | None, str]:
     """Flags for `pixi remove`, or (None, reason) if the declaration needs manual handling."""
+    if d.table.startswith("package."):
+        return None, "declared in [package] and installed through [dev]; edit the manifest by hand"
     if d.table not in TABLE_FLAGS:
         return None, f"no `pixi remove` flag for table {d.table}"
     flags = list(TABLE_FLAGS[d.table])
-    if d.feature != "default":
+    if d.environment is not None:
+        flags += ["--environment", d.environment]
+    elif d.feature != "default":
         flags += ["--feature", d.feature]
     if d.target_selector is not None:
-        if "-" not in d.target_selector:
+        if "-" not in d.target_selector or d.target_selector.startswith("if("):
             return None, f"target selector {d.target_selector!r} cannot be expressed with --platform"
         flags += ["--platform", d.target_selector]
     same = [

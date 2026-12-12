@@ -234,7 +234,7 @@ def test_pypi_conda(tmp_path, capsys):
     """
     pkgs = [
         PY,
-        conda("pytorch", purls=["pkg:pypi/torch"]),
+        conda("pytorch", purls=["pkg:pypi/torch?source=hash-mapping"]),
         conda("requests"),
         pypi("myapp", requires=["torch", "requests"]),
     ]
@@ -368,3 +368,116 @@ def test_manifest_found_from_subdirectory(tmp_path, capsys, monkeypatch):
     monkeypatch.chdir(sub)
     assert main(["libfoo", "--json"]) == 0
     assert json.loads(capsys.readouterr().out)["manifest"] == str(tmp_path / "pixi.toml")
+
+
+def test_environment_inline_dependencies(tmp_path, capsys):
+    manifest = """
+    [workspace]
+    channels = ["conda-forge"]
+    platforms = ["linux-64"]
+    [dependencies]
+    base = "*"
+    [environments.docs]
+    no-default-feature = true
+    [environments.docs.dependencies]
+    mkdocs = "*"
+    [environments.docs.target.linux-64.pypi-dependencies]
+    mike = "*"
+    """
+    envs = {
+        "default": {"linux-64": [conda("base", depends=["openssl"]), conda("openssl")]},
+        "docs": {
+            "linux-64": [
+                PY,
+                conda("mkdocs", depends=["openssl"]),
+                conda("openssl"),
+                pypi("mike", requires=["jinja2"]),
+                pypi("jinja2"),
+            ]
+        },
+    }
+    m = workspace(tmp_path, manifest, envs)
+    code, doc = run_json(capsys, m, "openssl")
+    docs = pair(doc, "docs", "linux-64")
+    assert [h["node"]["name"] for h in docs["roots_hit"]] == ["mkdocs"]
+    assert docs["roots_hit"][0]["declarations"][0]["environment"] == "docs"
+    argvs = sorted(c["argv"][5:] for c in doc["plan"]["commands"])
+    assert argvs == [["--environment", "docs", "mkdocs"], ["base"]]
+    scope = {c["argv"][-1]: [s["pair"] for s in c["scope"]] for c in doc["plan"]["commands"]}
+    assert scope == {"mkdocs": ["docs/linux-64"], "base": ["default/linux-64"]}
+
+    code, doc = run_json(capsys, m, "jinja2")
+    [cmd] = doc["plan"]["commands"]
+    assert cmd["argv"][5:] == ["--pypi", "--environment", "docs", "--platform", "linux-64", "mike"]
+
+
+def test_host_build_and_duplicate_names_are_manual(tmp_path, capsys):
+    manifest = """
+    [workspace]
+    channels = ["conda-forge"]
+    platforms = ["linux-64"]
+    [dependencies]
+    zlib = "*"
+    [host-dependencies]
+    zlib = "*"
+    [build-dependencies]
+    cmake = "*"
+    """
+    envs = {"default": {"linux-64": [conda("zlib"), conda("cmake", depends=["zlib"])]}}
+    m = workspace(tmp_path, manifest, envs)
+    code, doc = run_json(capsys, m, "zlib")
+    assert doc["plan"]["commands"] == []
+    reasons = {x["declaration"]["toml_path"]: x["reason"] for x in doc["plan"]["manual"]}
+    assert set(reasons) == {"dependencies.zlib", "host-dependencies.zlib", "build-dependencies.cmake"}
+    assert "several tables" in reasons["dependencies.zlib"]
+
+
+def test_dev_package_and_if_conditions(tmp_path, capsys):
+    manifest = """
+    [workspace]
+    channels = ["conda-forge"]
+    platforms = ["linux-64", "osx-arm64"]
+    [feature.compilers.dev]
+    mytool = { path = "." }
+    [environments]
+    dev = ["compilers"]
+    [package]
+    name = "mytool"
+    [package.build-dependencies]
+    cmake = "*"
+    [package.build-dependencies."if(linux)"]
+    clang = "*"
+    [dependencies."if(osx)"]
+    ninja = "*"
+    """
+    envs = {
+        "default": {
+            "linux-64": [conda("zlib")],
+            "osx-arm64": [conda("ninja", depends=["zlib"]), conda("zlib")],
+        },
+        "dev": {
+            "linux-64": [conda("cmake", depends=["zlib"]), conda("clang", depends=["zlib"]), conda("zlib")],
+            "osx-arm64": [conda("cmake", depends=["zlib"]), conda("ninja", depends=["zlib"]), conda("zlib")],
+        },
+    }
+    m = workspace(tmp_path, manifest, envs)
+    code, doc = run_json(capsys, m, "zlib")
+    roots = {
+        r["platform"] + "/" + r["environment"]: sorted(h["node"]["name"] for h in r["roots_hit"])
+        for r in doc["results"]
+    }
+    assert roots == {
+        "linux-64/default": [],
+        "osx-arm64/default": ["ninja"],
+        "linux-64/dev": ["clang", "cmake"],
+        "osx-arm64/dev": ["cmake", "ninja"],
+    }
+    codes = {d["code"] for r in doc["results"] for d in r["diagnostics"]}
+    assert "unsupported_manifest_construct" not in codes
+    assert doc["plan"]["commands"] == []
+    manual = sorted(x["declaration"]["toml_path"] for x in doc["plan"]["manual"])
+    assert manual == [
+        'dependencies."if(osx)".ninja',
+        'package.build-dependencies."if(linux)".clang',
+        "package.build-dependencies.cmake",
+    ]

@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 
+import tomli as tomllib  # TOML 1.1: pixi manifests use multi-line inline tables
 from packaging.requirements import InvalidRequirement, Requirement
 from packaging.utils import canonicalize_name
 
@@ -25,6 +25,8 @@ class Manifest:
     # environment name -> features it uses, in order
     environments: dict[str, list[str]] = field(default_factory=dict)
     diagnostics: list[Diagnostic] = field(default_factory=list)
+    # dependencies of [package] (pixi build); active where a [dev] table points at this package
+    package_declarations: list[Declaration] = field(default_factory=list)
 
 
 def find_manifest(start: Path) -> Path | None:
@@ -48,7 +50,9 @@ def _has_tool_pixi(path: Path) -> bool:
 
 
 def selector_matches(selector: str, platform: str) -> bool | None:
-    """Whether a target selector applies to a platform. None for unknown selectors."""
+    """Whether a target selector or an `if(...)` condition applies to a platform. None if unknown."""
+    if selector.startswith("if(") and selector.endswith(")"):
+        selector = selector[3:-1].strip()
     if selector == platform:
         return True
     os_part = platform.split("-", 1)[0]
@@ -72,38 +76,101 @@ def load_manifest(path: Path) -> Manifest:
         pixi = data
         prefix = ""
 
+    if isinstance(pixi.get("package"), dict):
+        _read_package(pixi["package"], f"{prefix}package.", m)
     _read_feature(pixi, DEFAULT, prefix, m)
     for fname, ftable in pixi.get("feature", {}).items():
         _read_feature(ftable, fname, f"{prefix}feature.{fname}.", m)
-
-    if "package" in pixi and any(k.endswith("dependencies") for k in pixi["package"]):
-        m.diagnostics.append(
-            Diagnostic(
-                "unsupported_manifest_construct",
-                "dependencies of [package] (pixi build) are not analyzed",
-                f"{prefix}package",
-            )
-        )
 
     m.environments = _read_environments(pixi.get("environments"), prefix, m)
     return m
 
 
-def _read_feature(table: dict, feature: str, prefix: str, m: Manifest) -> None:
-    _read_dep_tables(table, feature, None, prefix, m)
+def _read_feature(
+    table: dict, feature: str, prefix: str, m: Manifest, environment: str | None = None
+) -> None:
+    _read_dep_tables(table, feature, None, prefix, m, environment)
     for sel, ttable in table.get("target", {}).items():
-        _read_dep_tables(ttable, feature, sel, f"{prefix}target.{sel}.", m)
+        _read_dep_tables(ttable, feature, sel, f"{prefix}target.{sel}.", m, environment)
+    _read_dev(table.get("dev"), feature, f"{prefix}dev", m, environment)
 
 
-def _read_dep_tables(table: dict, feature: str, selector: str | None, prefix: str, m: Manifest) -> None:
+def _read_package(pkg: dict, prefix: str, m: Manifest) -> None:
+    """[package.{build,host,run}-dependencies], including target and if() variants."""
+    found: list[Declaration] = []
+    tables = ("build-dependencies", "host-dependencies", "run-dependencies")
+    sources = [(pkg, None, prefix)] + [
+        (t, sel, f"{prefix}target.{sel}.") for sel, t in pkg.get("target", {}).items()
+    ]
+    for table, sel, pre in sources:
+        for tname in tables:
+            deps = table.get(tname)
+            if isinstance(deps, dict):
+                _add_deps(deps, "conda", DEFAULT, f"package.{tname}", sel, f"{pre}{tname}", found, m, None)
+    m.package_declarations = found
+
+
+def _read_dev(dev: object, feature: str, toml_path: str, m: Manifest, environment: str | None) -> None:
+    """[dev]: install the dependencies of a source package, not the package itself."""
+    if not isinstance(dev, dict):
+        return
+    for name, spec in dev.items():
+        path = spec.get("path") if isinstance(spec, dict) else None
+        if path is not None and (m.path.parent / path).resolve() == m.path.parent.resolve():
+            for d in m.package_declarations:
+                m.declarations.append(
+                    Declaration(d.kind, d.name, feature, d.table, d.target_selector, d.toml_path, environment)
+                )
+        else:
+            m.diagnostics.append(
+                Diagnostic(
+                    "unsupported_manifest_construct",
+                    f"dev package {name!r} is not the package of this manifest; its dependencies "
+                    "are not analyzed",
+                    f"{toml_path}.{name}",
+                )
+            )
+
+
+def _read_dep_tables(
+    table: dict, feature: str, selector: str | None, prefix: str, m: Manifest, environment: str | None
+) -> None:
     for tname in DEP_TABLES:
         deps = table.get(tname)
-        if not isinstance(deps, dict):
+        if isinstance(deps, dict):
+            kind = "pypi" if tname == PYPI_TABLE else "conda"
+            _add_deps(
+                deps, kind, feature, tname, selector, f"{prefix}{tname}", m.declarations, m, environment
+            )
+
+
+def _add_deps(
+    deps: dict,
+    kind: str,
+    feature: str,
+    table: str,
+    selector: str | None,
+    toml_prefix: str,
+    out: list[Declaration],
+    m: Manifest,
+    environment: str | None,
+) -> None:
+    for raw, value in deps.items():
+        if raw.startswith("if(") and isinstance(value, dict):
+            # Conditional dependencies: [dependencies."if(linux)"]
+            if selector is not None:
+                m.diagnostics.append(
+                    Diagnostic(
+                        "unsupported_manifest_construct",
+                        "if() inside a target table is not supported",
+                        f'{toml_prefix}."{raw}"',
+                    )
+                )
+                continue
+            _add_deps(value, kind, feature, table, raw, f'{toml_prefix}."{raw}"', out, m, environment)
             continue
-        kind = "pypi" if tname == PYPI_TABLE else "conda"
-        for raw in deps:
-            name = canonicalize_name(raw) if kind == "pypi" else raw.lower()
-            m.declarations.append(Declaration(kind, name, feature, tname, selector, f"{prefix}{tname}.{raw}"))
+        name = canonicalize_name(raw) if kind == "pypi" else raw.lower()
+        out.append(Declaration(kind, name, feature, table, selector, f"{toml_prefix}.{raw}", environment))
 
 
 def _read_pyproject_standard(data: dict, m: Manifest) -> None:
@@ -145,6 +212,8 @@ def _read_environments(envs: object, prefix: str, m: Manifest) -> dict[str, list
             elif isinstance(value, dict):
                 features = list(value.get("features", []))
                 no_default = bool(value.get("no-default-feature", False))
+                # Newer pixi: dependencies declared inline in the environment.
+                _read_feature(value, "", f"{prefix}environments.{name}.", m, environment=name)
             else:
                 m.diagnostics.append(
                     Diagnostic(
@@ -167,7 +236,10 @@ def active_declarations(
     out: list[Declaration] = []
     diags: list[Diagnostic] = []
     for d in m.declarations:
-        if d.feature not in features:
+        if d.environment is not None:
+            if d.environment != environment:
+                continue
+        elif d.feature not in features:
             continue
         if d.target_selector is not None:
             match = selector_matches(d.target_selector, platform)
