@@ -194,7 +194,7 @@ def run_apply(
 
     if not args.json:
         print(to_text(results, plan, warnings))
-        print()
+        print(flush=True)  # the plan must be out before the [y/N] prompt on stderr, even when piped
 
     reasons = blockers(plan, missing, ambiguous)
     if reasons:
