@@ -290,17 +290,32 @@ def _marker_applies(req: Requirement, extras: set[str], menv: dict[str, str] | N
     if menv is None and _ENV_VAR.search(str(req.marker)):
         # No python in the pair: the marker depends on values we do not know.
         return True, True
-    for extra in sorted(extras):
-        env = dict(menv or {})
-        env["extra"] = extra
-        try:
-            if req.marker.evaluate(env):
-                return True, False
-        except UndefinedEnvironmentName:
-            return True, True
-    return False, False
+    # platform_release / platform_version are not known for a target pair: try the literals of the
+    # marker and two extremes; if the result depends on them, keep the edge and flag it.
+    probes = [{}]
+    text = str(req.marker)
+    if _UNKNOWN_VAR.search(text):
+        values = {"0", "99999.0", *re.findall(r"[\"']([^\"']*)[\"']", text)}
+        probes = [dict.fromkeys(_UNKNOWN_FIELDS, v) for v in sorted(values)]
+    results = set()
+    for probe in probes:
+        hit = False
+        for extra in sorted(extras):
+            env = {**(menv or {}), **probe, "extra": extra}
+            try:
+                if req.marker.evaluate(env):
+                    hit = True
+                    break
+            except UndefinedEnvironmentName:
+                return True, True
+        results.add(hit)
+    if len(results) > 1:
+        return True, True
+    return results.pop(), False
 
 
+_UNKNOWN_FIELDS = ("platform_release", "platform_version")
+_UNKNOWN_VAR = re.compile(r"\b(platform_release|platform_version)\b")
 _ENV_VAR = re.compile(
     r"\b(python_version|python_full_version|implementation_name|implementation_version|"
     r"platform_python_implementation|sys_platform|platform_system|os_name|platform_machine|"

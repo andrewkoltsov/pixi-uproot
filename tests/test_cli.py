@@ -224,6 +224,38 @@ def test_marker_undetermined_without_python(tmp_path, capsys):
     assert diags[0]["blocks_apply"] is True
 
 
+def test_marker_on_unknown_platform_release(tmp_path, capsys):
+    manifest = """
+    [workspace]
+    channels = ["conda-forge"]
+    platforms = ["linux-64"]
+    [pypi-dependencies]
+    a = "*"
+    b = "*"
+    """
+    pkgs = [
+        PY,
+        pypi(
+            "a",
+            requires=[
+                'd ; platform_release == "6.8.0"',
+                'e ; platform_release >= "0" and sys_platform == "win32"',
+            ],
+        ),
+        pypi("b", requires=["d"]),
+        pypi("d"),
+        pypi("e"),
+    ]
+    m = workspace(tmp_path, manifest, {"default": {"linux-64": pkgs}})
+    code, doc = run_json(capsys, m, "pypi:d")
+    r = doc["results"][0]
+    assert sorted(h["node"]["name"] for h in r["roots_hit"]) == ["a", "b"]
+    assert "marker_undetermined" in [d["code"] for d in r["diagnostics"]]
+    assert doc["plan"]["apply_blockers"]
+    code, doc = run_json(capsys, m, "pypi:e")  # sys_platform decides: not on linux
+    assert doc["results"][0]["roots_hit"] == []
+
+
 def test_pypi_conda(tmp_path, capsys):
     manifest = """
     [workspace]
