@@ -1,0 +1,7 @@
+# Changelog
+
+## 0.1.0 (unreleased)
+
+- Read-only analysis: targets, dependents, root declarations with paths, orphans, diagnostics.
+- Text and JSON (`schema_version: 1`) output.
+- Preview of `pixi remove` commands with their full environment × platform scope.

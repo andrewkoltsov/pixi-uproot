@@ -1,0 +1,370 @@
+"""End-to-end: manifest + generated pixi.lock -> CLI output."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import socket
+import textwrap
+from pathlib import Path
+
+import pytest
+from lockgen import conda, pypi, write_lock
+from rattler import LockFile
+
+from pixi_uproot.cli import main
+
+PY = conda("python", "3.12.4")
+
+
+def workspace(tmp_path: Path, manifest: str, envs: dict, name: str = "pixi.toml") -> Path:
+    m = tmp_path / name
+    m.write_text(textwrap.dedent(manifest), encoding="utf-8")
+    write_lock(tmp_path / "pixi.lock", envs)
+    return m
+
+
+def run_json(capsys, manifest: Path, *args: str) -> tuple[int, dict]:
+    code = main([*args, "--manifest-path", str(manifest), "--json"])
+    out = capsys.readouterr().out
+    return code, json.loads(out) if out else {}
+
+
+def pair(doc: dict, env: str, plat: str) -> dict:
+    return next(r for r in doc["results"] if r["environment"] == env and r["platform"] == plat)
+
+
+SHARED = """
+[workspace]
+channels = ["conda-forge"]
+platforms = ["linux-64", "osx-arm64"]
+
+[dependencies]
+python = "3.12.*"
+
+[feature.common.dependencies]
+app = "*"
+
+[feature.prodf.dependencies]
+gunicorn = "*"
+
+[environments]
+dev = ["common"]
+prod = ["common", "prodf"]
+"""
+
+
+def shared_envs() -> dict:
+    linux = [
+        PY,
+        conda("app", "4.1", depends=["adapter"]),
+        conda("adapter", "2.0", depends=["libfoo"]),
+        conda("libfoo", "1.2.3", "h1a2b3c_0"),
+        conda("libqux", "0.3.1"),
+    ]
+    linux[1]["depends"].append("libqux")
+    osx = [PY, conda("app", "4.1")]
+    return {
+        "default": {"linux-64": [PY], "osx-arm64": [PY]},
+        "dev": {"linux-64": linux, "osx-arm64": osx},
+        "prod": {"linux-64": [*linux, conda("gunicorn")], "osx-arm64": [*osx, conda("gunicorn")]},
+    }
+
+
+def test_shared_feature_filter(tmp_path, capsys):
+    m = workspace(tmp_path, SHARED, shared_envs())
+    code, doc = run_json(capsys, m, "libfoo", "-e", "dev", "-p", "linux-64")
+    assert code == 0
+    assert [(r["environment"], r["platform"]) for r in doc["results"]] == [("dev", "linux-64")]
+    r = doc["results"][0]
+    assert {a["name"] for a in r["affected"]} == {"app", "adapter", "libfoo"}
+    assert r["roots_hit"][0]["paths"] == [["conda:app", "conda:adapter", "conda:libfoo"]]
+    assert {o["name"] for o in r["orphans"]} == {"libqux"}
+
+    plan = doc["plan"]
+    assert plan["exceeds_filter"] is True
+    [cmd] = plan["commands"]
+    assert cmd["argv"][-3:] == ["--feature", "common", "app"]
+    assert "--no-install" in cmd["argv"]
+    scope = {s["pair"]: s for s in cmd["scope"]}
+    assert set(scope) == {"dev/linux-64", "dev/osx-arm64", "prod/linux-64", "prod/osx-arm64"}
+    assert scope["dev/linux-64"]["in_filter"] and scope["dev/linux-64"]["has_target"]
+    assert not scope["prod/osx-arm64"]["in_filter"] and not scope["prod/osx-arm64"]["has_target"]
+
+
+def test_text_groups_identical_pairs(tmp_path, capsys):
+    m = workspace(tmp_path, SHARED, shared_envs())
+    assert main(["libfoo", "--manifest-path", str(m)]) == 0
+    out = capsys.readouterr().out
+    assert "dev/linux-64, prod/linux-64" in out
+    assert "app 4.1 → adapter 2.0 → libfoo 1.2.3" in out
+    assert "Target not found: default/linux-64, default/osx-arm64, dev/osx-arm64, prod/osx-arm64" in out
+    assert "OUTSIDE FILTER" not in out  # no filter given
+
+
+def test_features_no_default_feature(tmp_path, capsys):
+    manifest = """
+    [workspace]
+    channels = ["conda-forge"]
+    platforms = ["linux-64"]
+    [dependencies]
+    libfoo = "*"
+    [feature.min.dependencies]
+    tool = "*"
+    [environments]
+    min = {features = ["min"], no-default-feature = true}
+    """
+    envs = {
+        "default": {"linux-64": [conda("libfoo")]},
+        "min": {"linux-64": [conda("tool", depends=["libfoo"]), conda("libfoo")]},
+    }
+    m = workspace(tmp_path, manifest, envs)
+    code, doc = run_json(capsys, m, "libfoo")
+    assert code == 0
+    assert [h["node"]["name"] for h in pair(doc, "min", "linux-64")["roots_hit"]] == ["tool"]
+    assert [h["node"]["name"] for h in pair(doc, "default", "linux-64")["roots_hit"]] == ["libfoo"]
+
+
+def test_target_platform(tmp_path, capsys):
+    manifest = """
+    [workspace]
+    channels = ["conda-forge"]
+    platforms = ["linux-64", "osx-arm64"]
+    [target.linux-64.dependencies]
+    libfoo = "*"
+    """
+    envs = {"default": {"linux-64": [conda("libfoo")], "osx-arm64": [conda("other")]}}
+    m = workspace(tmp_path, manifest, envs)
+    code, doc = run_json(capsys, m, "libfoo")
+    assert code == 0
+    assert pair(doc, "default", "osx-arm64")["missing_targets"] == ["libfoo"]
+    [cmd] = doc["plan"]["commands"]
+    assert cmd["argv"][-3:] == ["--platform", "linux-64", "libfoo"]
+
+
+def test_target_selector_is_manual(tmp_path, capsys):
+    manifest = """
+    [workspace]
+    channels = ["conda-forge"]
+    platforms = ["linux-64"]
+    [target.unix.dependencies]
+    app = "*"
+    """
+    envs = {"default": {"linux-64": [conda("app", depends=["libfoo"]), conda("libfoo")]}}
+    m = workspace(tmp_path, manifest, envs)
+    code, doc = run_json(capsys, m, "libfoo")
+    assert code == 0
+    assert doc["plan"]["commands"] == []
+    assert doc["plan"]["manual"][0]["declaration"]["target_selector"] == "unix"
+
+
+@pytest.mark.parametrize("early,late", [("aaa", "zzz"), ("zzz", "aaa")])
+def test_extras_late(tmp_path, capsys, early, late):
+    # `early` needs plain b; `late` needs b[fast]; b[fast] needs d. Order must not matter.
+    manifest = f"""
+    [workspace]
+    channels = ["conda-forge"]
+    platforms = ["linux-64"]
+    [pypi-dependencies]
+    {early} = "*"
+    {late} = "*"
+    """
+    pkgs = [
+        PY,
+        pypi(early, requires=["b"]),
+        pypi(late, requires=["b[fast]"]),
+        pypi("b", requires=['d ; extra == "fast"']),
+        pypi("d"),
+    ]
+    m = workspace(tmp_path, manifest, {"default": {"linux-64": pkgs}})
+    code, doc = run_json(capsys, m, "pypi:d")
+    assert code == 0
+    r = doc["results"][0]
+    assert {a["name"] for a in r["affected"]} == {early, late, "b", "d"}
+
+
+def test_foreign_platform_markers(tmp_path, capsys):
+    manifest = """
+    [workspace]
+    channels = ["conda-forge"]
+    platforms = ["win-64", "linux-64"]
+    [pypi-dependencies]
+    cli = "*"
+    """
+    reqs = ['colorama ; sys_platform == "win32"', 'pywin32 ; platform_system == "Windows"']
+    envs = {
+        "default": {
+            "win-64": [PY, pypi("cli", requires=reqs), pypi("colorama"), pypi("pywin32")],
+            "linux-64": [PY, pypi("cli", requires=reqs), pypi("colorama")],
+        }
+    }
+    m = workspace(tmp_path, manifest, envs)
+    code, doc = run_json(capsys, m, "colorama")
+    win = pair(doc, "default", "win-64")
+    assert [h["node"]["name"] for h in win["roots_hit"]] == ["cli"]
+    lin = pair(doc, "default", "linux-64")
+    # On linux the marker is false: colorama is in the lock but nothing leads to it.
+    assert lin["roots_hit"] == []
+    assert "target_unreachable" in {d["code"] for d in lin["diagnostics"]}
+
+
+def test_marker_undetermined_without_python(tmp_path, capsys):
+    manifest = """
+    [workspace]
+    channels = ["conda-forge"]
+    platforms = ["linux-64"]
+    [pypi-dependencies]
+    cli = "*"
+    """
+    envs = {"default": {"linux-64": [pypi("cli", requires=['x ; python_version >= "3.8"']), pypi("x")]}}
+    m = workspace(tmp_path, manifest, envs)
+    code, doc = run_json(capsys, m, "x")
+    diags = doc["results"][0]["diagnostics"]
+    assert [d["code"] for d in diags] == ["marker_undetermined"]
+    assert diags[0]["blocks_apply"] is True
+
+
+def test_pypi_conda(tmp_path, capsys):
+    manifest = """
+    [workspace]
+    channels = ["conda-forge"]
+    platforms = ["linux-64"]
+    [pypi-dependencies]
+    myapp = "*"
+    """
+    pkgs = [
+        PY,
+        conda("pytorch", purls=["pkg:pypi/torch"]),
+        conda("requests"),
+        pypi("myapp", requires=["torch", "requests"]),
+    ]
+    m = workspace(tmp_path, manifest, {"default": {"linux-64": pkgs}})
+    code, doc = run_json(capsys, m, "pytorch")
+    assert [h["node"]["name"] for h in doc["results"][0]["roots_hit"]] == ["myapp"]
+    diags = [d for d in doc["results"][0]["diagnostics"] if d["code"] != "unreachable_baseline"]
+    # torch -> pytorch goes via purl: no diagnostic. requests matched by name is off the path.
+    assert [d["source"] for d in diags] == ["pypi:myapp -> conda:requests"]
+    assert diags[0]["blocks_apply"] is False
+
+    code, doc = run_json(capsys, m, "conda:requests")
+    diags = [d for d in doc["results"][0]["diagnostics"] if d["code"] != "unreachable_baseline"]
+    assert [d["code"] for d in diags] == ["pypi_conda_by_name"]
+    assert diags[0]["blocks_apply"] is True
+
+
+def test_multi_target(tmp_path, capsys):
+    manifest = """
+    [workspace]
+    channels = ["conda-forge"]
+    platforms = ["linux-64", "osx-arm64"]
+    [dependencies]
+    a = "*"
+    b = "*"
+    """
+    envs = {
+        "default": {
+            "linux-64": [conda("a", depends=["x"]), conda("b", depends=["y"]), conda("x"), conda("y")],
+            "osx-arm64": [conda("a", depends=["x"]), conda("b"), conda("x")],
+        }
+    }
+    m = workspace(tmp_path, manifest, envs)
+    code, doc = run_json(capsys, m, "x", "y")
+    lin, osx = pair(doc, "default", "linux-64"), pair(doc, "default", "osx-arm64")
+    assert lin["missing_targets"] == [] and osx["missing_targets"] == ["y"]
+    paths = {h["node"]["name"]: h["paths"] for h in lin["roots_hit"]}
+    assert paths == {"a": [["conda:a", "conda:x"]], "b": [["conda:b", "conda:y"]]}
+
+
+def test_ambiguous_name(tmp_path, capsys):
+    manifest = """
+    [workspace]
+    channels = ["conda-forge"]
+    platforms = ["linux-64"]
+    [dependencies]
+    foo = "*"
+    [pypi-dependencies]
+    bar = "*"
+    """
+    pkgs = [PY, conda("foo"), pypi("bar", requires=["foo"]), pypi("foo")]
+    m = workspace(tmp_path, manifest, {"default": {"linux-64": pkgs}})
+    code, doc = run_json(capsys, m, "foo")
+    assert code == 0
+    assert any("conda: or pypi:" in w for w in doc["warnings"])
+    assert {t["kind"] for t in doc["results"][0]["found_targets"]} == {"conda", "pypi"}
+
+
+def test_pyproject(tmp_path, capsys):
+    manifest = """
+    [project]
+    name = "demo"
+    version = "0.1"
+    dependencies = ["Requests>=2"]
+    [project.optional-dependencies]
+    test = ["pytest"]
+    [tool.pixi.workspace]
+    channels = ["conda-forge"]
+    platforms = ["linux-64"]
+    [tool.pixi.environments]
+    test = ["test"]
+    """
+    pkgs = [
+        PY,
+        pypi("requests", requires=["urllib3"]),
+        pypi("urllib3"),
+        pypi("pytest", requires=["pluggy"]),
+        pypi("pluggy"),
+    ]
+    envs = {"default": {"linux-64": pkgs[:3]}, "test": {"linux-64": pkgs}}
+    m = workspace(tmp_path, manifest, envs, name="pyproject.toml")
+    code, doc = run_json(capsys, m, "urllib3")
+    hit = pair(doc, "default", "linux-64")["roots_hit"][0]
+    assert hit["declarations"][0]["toml_path"] == "project.dependencies[0]"
+    code, doc = run_json(capsys, m, "pluggy")
+    [cmd] = doc["plan"]["commands"]
+    assert cmd["argv"][-4:] == ["--pypi", "--feature", "test", "pytest"]
+
+
+def test_lock_v6_and_v7_same_result(tmp_path, capsys):
+    m = workspace(tmp_path, SHARED, shared_envs())
+    _, v6 = run_json(capsys, m, "libfoo")
+    lock = tmp_path / "pixi.lock"
+    LockFile.from_path(lock).to_path(lock)
+    assert lock.read_text().startswith("version: 7")
+    _, v7 = run_json(capsys, m, "libfoo")
+    assert v6 == v7
+
+
+def test_offline_and_read_only(tmp_path, capsys, monkeypatch):
+    m = workspace(tmp_path, SHARED, shared_envs())
+    before = {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in tmp_path.iterdir()}
+
+    def no_network(*a, **kw):
+        raise AssertionError("network access")
+
+    monkeypatch.setattr(socket.socket, "connect", no_network)
+    monkeypatch.setattr("subprocess.run", no_network)
+    monkeypatch.setattr("subprocess.Popen", no_network)
+    code, _ = run_json(capsys, m, "libfoo")
+    assert code == 0
+    after = {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in tmp_path.iterdir()}
+    assert before == after
+
+
+def test_exit_codes(tmp_path, tmp_path_factory, capsys, monkeypatch):
+    m = workspace(tmp_path, SHARED, shared_envs())
+    assert main(["nothing-like-this", "--manifest-path", str(m)]) == 3
+    assert main(["libfoo", "-e", "nope", "--manifest-path", str(m)]) == 2
+    with pytest.raises(SystemExit) as e:
+        main([])
+    assert e.value.code == 2
+    monkeypatch.chdir(tmp_path_factory.mktemp("empty"))
+    assert main(["libfoo"]) == 1
+
+
+def test_manifest_found_from_subdirectory(tmp_path, capsys, monkeypatch):
+    workspace(tmp_path, SHARED, shared_envs())
+    sub = tmp_path / "src" / "deep"
+    sub.mkdir(parents=True)
+    monkeypatch.chdir(sub)
+    assert main(["libfoo", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["manifest"] == str(tmp_path / "pixi.toml")

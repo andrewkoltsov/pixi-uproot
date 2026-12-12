@@ -1,0 +1,27 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "pixi-uproot"
+dynamic = ["version"]
+description = "pixi extension: what pulls a package into the workspace and what removing it would touch"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = ["py-rattler>=0.30", "packaging>=23"]
+
+[project.scripts]
+pixi-uproot = "pixi_uproot.cli:main"
+
+[tool.hatch.version]
+path = "src/pixi_uproot/__init__.py"
+
+[tool.ruff]
+line-length = 110
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
