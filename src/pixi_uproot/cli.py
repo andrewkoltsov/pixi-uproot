@@ -47,7 +47,7 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
     p.add_argument("-p", "--platform", action="append", default=[], help="repeatable")
     p.add_argument("--json", action="store_true", help="one JSON document on stdout")
     p.add_argument("--no-orphans", action="store_true", help="do not compute orphans")
-    p.add_argument("--apply", action="store_true", help="run the commands (v0.2, experimental)")
+    p.add_argument("--apply", action="store_true", help="run the commands (v0.2)")
     p.add_argument("-y", "--yes", action="store_true", help="do not ask for confirmation")
     p.add_argument("--version", action="version", version=f"pixi-uproot {__version__}")
     return p.parse_args(argv)

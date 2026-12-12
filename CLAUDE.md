@@ -3,7 +3,7 @@
 pixi extension (`pixi uproot <pkg>` runs the `pixi-uproot` executable on PATH). For a package —
 usually a transitive dependency with a CVE — it shows, per environment × platform, the installed
 version, which manifest declarations pull it in and by what path, what would be orphaned, and the
-`pixi remove` commands that would drop it, with their full scope. `--apply` (v0.2, experimental) runs them.
+`pixi remove` commands that would drop it, with their full scope. `--apply` (v0.2) runs them.
 
 Spec (Russian): `docs/spec.md`. User-facing docs and coverage table: `README.md`.
 
@@ -37,22 +37,33 @@ UPROOT_CROSSCHECK="/path/to/pixi.toml::openssl,zstd" pytest tests/test_pixi_tree
 
 ## Status (2026-12-12)
 
-Built in a cloud session without pixi available, so:
+Checked locally with pixi 0.86.0 (`~/.pixi/bin`); scratch workspaces live in `.tmp/` (ignored).
 
-- Not yet run against real pixi: `tests/test_pixi_tree.py` (format taken from pixi's
-  `crates/pixi_cli/src/shared/tree.rs`) and `--apply` (only a fake pixi).
-- Checked offline on committed lock files of prefix-dev/pixi, prefix-dev/rattler-build,
-  conda/rattler, Quantco/glum, Quantco/dataframely, Quantco/metalearners: no blocking diagnostics.
-- The dev `pixi.toml` has no `pixi.lock` yet.
+- `pixi run test` and `lint` pass; `test_pixi_tree.py` runs. Under `pixi run`, pixi exports
+  `PIXI_IN_SHELL`/`PIXI_PROJECT_MANIFEST`; `tests/conftest.py` hides them.
+- Cross-check against `pixi tree --json --invert` on clones of prefix-dev/pixi, rattler-build,
+  Quantco/glum, Quantco/dataframely (13 packages): no mismatch. No Quodarca workspace uses pixi yet.
+- `pixi tree --json --invert`: format as assumed; no match → exit 1, "no packages match" in stderr.
+  The pattern also matches PyPI packages (`kind: pypi`).
+- `pixi remove`: `--environment` (inline `[environments.<env>.dependencies]`), `--platform`,
+  `--pypi --feature` (pixi tables, `project.optional-dependencies`, `[dependency-groups]`) and the
+  undocumented `--host`/`--build` hit exactly the expected table. Removing the last inline
+  dependency of an environment that has nothing else drops the environment from the manifest,
+  but `pixi remove` leaves it in pixi.lock (the plan says so in a note).
+- `pixi lock --check`: exit 1 with "lock file not up-to-date"; offline OK when the lock satisfies
+  the manifest, otherwise it re-solves and needs the network.
+- pixi runs extensions as `pixi-uproot <args>` with nothing extra and no PIXI_* variables, and
+  passes the exit code through.
+- `pixi global install` needs an absolute channel path (`"$PWD/output"`).
+- `--apply` checked on throwaway workspaces and a glum clone: run, decline, block outside the
+  filter (6), manifest changed before confirmation (6).
 
 ## Next steps
 
-1. `pixi install && pixi run test` — this also runs the pixi-tree cross-check; commit the new pixi.lock.
-2. Cross-check on 2–3 Quodarca workspaces with `UPROOT_CROSSCHECK`; fix any mismatch.
-3. On a throwaway copy of a real workspace, verify the `pixi remove` flags we generate:
-   `--environment <env>` (inline env deps), `--platform`, `--pypi --feature`; check whether pixi
-   passes anything extra to extensions; then try `--apply`.
-4. Open: `conda-pypi-map` is not read; `pixi lock --check` network needs; `[dev]` to other packages.
-5. Candidate v0.3: what-if via `pixi lock --dry-run --json --with-constraint "<pkg>>=<fixed>"`.
-6. Launch plan phases 1–3 (team rollout, pixi upstream, PyPI/conda-forge) are in the Claude doc
+1. Cross-check on real work workspaces once they move to pixi (`UPROOT_CROSSCHECK`).
+2. Open: `conda-pypi-map` is not read; `[dev]` to other packages; after `--apply` that drops an
+   inline-only environment, pixi.lock keeps it until `pixi lock`.
+3. Candidate v0.3: what-if via `pixi lock --dry-run --json --with-constraint "<pkg>>=<fixed>"`
+   (the flag exists in pixi 0.86, also `--with-pypi-constraint`).
+4. Launch plan phases 1–3 (team rollout, pixi upstream, PyPI/conda-forge) are in the Claude doc
    "pixi-uproot — план запуска"; license is not set until the employer agrees to open source.

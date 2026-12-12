@@ -6,8 +6,8 @@ installed version, the manifest declarations that lead to it, the path from each
 would be orphaned, and the `pixi remove` commands with their full scope.
 
 Without `--apply` it is read-only and offline: it reads `pixi.toml` (or `pyproject.toml`) and
-`pixi.lock` and never runs pixi or touches the network. `--apply` (v0.2, experimental: tested only
-against a fake pixi so far) runs the proposed `pixi remove` commands and diffs the lock file.
+`pixi.lock` and never runs pixi or touches the network. `--apply` (v0.2) runs the proposed
+`pixi remove` commands and diffs the lock file.
 
 ## Install
 
@@ -51,7 +51,8 @@ pixi uproot conda:libfoo --apply -y --json
 
 Nothing is written unless all of these hold: no blocking diagnostics, the commands stay within
 `-e/-p`, every target was found and has a `conda:`/`pypi:` prefix where the name is ambiguous, no
-declaration needs manual changes, and `pixi lock --check` passes. Uncommitted changes to the
+declaration needs manual changes, and `pixi lock --check` passes (offline if the lock satisfies
+the manifest; otherwise pixi re-solves, which needs the network). Uncommitted changes to the
 manifest or lock file give a warning. The manifest and lock file are hashed when the plan is built
 and checked again after confirmation.
 
@@ -128,7 +129,16 @@ manifest; they show up in `unreachable_baseline` (informational, does not block)
 Run on the committed lock files (v7) of prefix-dev/pixi, prefix-dev/rattler-build,
 pavelzw/pixi-install-to-prefix, conda/rattler (and its py-rattler), Quantco/glum,
 Quantco/dataframely and Quantco/metalearners: 10–70 environment × platform pairs, 0.15–0.5 s per
-run, no blocking diagnostics. Not yet compared with `pixi tree` on them (no pixi in that sandbox).
+run, no blocking diagnostics.
+
+With pixi 0.86 (`tests/test_pixi_tree.py`): the conda part matches `pixi tree --json --invert` on
+prefix-dev/pixi, prefix-dev/rattler-build, Quantco/glum and Quantco/dataframely for openssl, zstd,
+libexpat, libcurl, urllib3, libxml2, libsqlite, libzlib, python, certifi, requests, numpy and
+setuptools in every environment × platform. The generated `pixi remove` flags (`--environment`,
+`--platform`, `--pypi --feature` for pixi tables, `project.*` and `[dependency-groups]`,
+`--host`/`--build`) were run on throwaway workspaces and edit exactly the table the plan names;
+`--apply` was run there and on a clone of glum, where the lock diff matched the predicted
+dependents and orphans.
 
 ## Development
 
