@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 from pathlib import Path
 
@@ -40,7 +41,11 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
 
-    manifest_path = args.manifest_path or find_manifest(Path.cwd())
+    manifest_path = args.manifest_path
+    if manifest_path is None and os.environ.get("PIXI_IN_SHELL") and os.environ.get("PIXI_PROJECT_MANIFEST"):
+        manifest_path = Path(os.environ["PIXI_PROJECT_MANIFEST"])  # same rule as pixi itself
+    if manifest_path is None:
+        manifest_path = find_manifest(Path.cwd())
     if manifest_path is None or not manifest_path.is_file():
         print("error: no pixi.toml or pyproject.toml with [tool.pixi] found", file=sys.stderr)
         return EXIT_ERROR

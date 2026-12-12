@@ -1,0 +1,38 @@
+context:
+  version: "0.1.0"
+
+package:
+  name: pixi-uproot
+  version: ${{ version }}
+
+source:
+  path: ..
+
+build:
+  number: 0
+  noarch: python
+  script: python -m pip install . -vv --no-deps --no-build-isolation
+  python:
+    entry_points:
+      - pixi-uproot = pixi_uproot.cli:main
+
+requirements:
+  host:
+    - python >=3.11
+    - pip
+    - hatchling
+  run:
+    - python >=3.11
+    - py-rattler >=0.30
+    - packaging >=23
+    - tomli >=2.4
+
+tests:
+  - python:
+      imports:
+        - pixi_uproot
+  - script:
+      - pixi-uproot --help
+
+about:
+  summary: "pixi extension: what pulls a package into the workspace and what removing it would touch"

@@ -481,3 +481,12 @@ def test_dev_package_and_if_conditions(tmp_path, capsys):
         'package.build-dependencies."if(linux)".clang',
         "package.build-dependencies.cmake",
     ]
+
+
+def test_manifest_from_pixi_shell_env(tmp_path, tmp_path_factory, capsys, monkeypatch):
+    m = workspace(tmp_path, SHARED, shared_envs())
+    monkeypatch.chdir(tmp_path_factory.mktemp("elsewhere"))
+    monkeypatch.setenv("PIXI_IN_SHELL", "1")
+    monkeypatch.setenv("PIXI_PROJECT_MANIFEST", str(m))
+    assert main(["libfoo", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["manifest"] == str(m)
