@@ -208,7 +208,14 @@ def run_apply(
         return EXIT_ERROR
     ok, err = lock_check(pixi, manifest_path)
     if not ok:
-        state["blocked"] = [f"pixi.lock is not up to date with the manifest (pixi lock --check): {err}"]
+        # pixi 0.86: a lock that satisfies the manifest passes offline; anything else is re-solved,
+        # which needs the network, so a failure is either "not up-to-date" or a fetch error.
+        if "not up-to-date" in err:
+            reason = "pixi.lock is not up to date with the manifest (pixi lock --check)"
+        else:
+            tail = " ".join(line.strip() for line in err.splitlines()[-3:])
+            reason = f"`pixi lock --check` failed (re-solving needs the network): {tail}"
+        state["blocked"] = [reason]
         emit()
         return EXIT_BLOCKED
 

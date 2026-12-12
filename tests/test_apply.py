@@ -21,6 +21,7 @@ args = sys.argv[1:]
 with open(os.environ["FAKE_PIXI_LOG"], "a") as f:
     f.write(json.dumps(args) + "\\n")
 if args[:2] == ["lock", "--check"]:
+    print(os.environ.get("FAKE_PIXI_LOCK_CHECK_ERR", ""), file=sys.stderr)
     sys.exit(int(os.environ.get("FAKE_PIXI_LOCK_CHECK", "0")))
 if args[0] == "remove":
     counter = os.environ["FAKE_PIXI_LOG"] + ".n"
@@ -105,9 +106,23 @@ def test_apply_blocked_by_typo_and_ambiguity(tmp_path, capsys, fake_pixi):
 def test_apply_blocked_when_lock_outdated(tmp_path, capsys, monkeypatch, fake_pixi):
     m = workspace(tmp_path, SHARED, shared_envs())
     monkeypatch.setenv("FAKE_PIXI_LOCK_CHECK", "1")
+    monkeypatch.setenv("FAKE_PIXI_LOCK_CHECK_ERR", "Error:   x lock file not up-to-date with the workspace")
     code, doc = apply_json(capsys, m, "libfoo")
     assert code == 6
+    assert doc["apply"]["blocked"] == ["pixi.lock is not up to date with the manifest (pixi lock --check)"]
     assert [c[0] for c in fake_pixi()] == ["lock"]
+
+
+def test_apply_blocked_when_lock_check_fails_offline(tmp_path, capsys, monkeypatch, fake_pixi):
+    m = workspace(tmp_path, SHARED, shared_envs())
+    monkeypatch.setenv("FAKE_PIXI_LOCK_CHECK", "1")
+    monkeypatch.setenv(
+        "FAKE_PIXI_LOCK_CHECK_ERR", "WARN x\n  ├─▶ tcp connect error\n  ╰─▶ Connection refused"
+    )
+    code, doc = apply_json(capsys, m, "libfoo")
+    assert code == 6
+    [reason] = doc["apply"]["blocked"]
+    assert "needs the network" in reason and "Connection refused" in reason
 
 
 THREE_ROOTS = """
