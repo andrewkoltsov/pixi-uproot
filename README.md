@@ -5,8 +5,9 @@ It is meant for CVEs in transitive dependencies: for every environment × platfo
 installed version, the manifest declarations that lead to it, the path from each, which packages
 would be orphaned, and the `pixi remove` commands with their full scope.
 
-v0.1 is read-only and offline: it reads `pixi.toml` (or `pyproject.toml`) and `pixi.lock` and never
-runs pixi or touches the network.
+Without `--apply` it is read-only and offline: it reads `pixi.toml` (or `pyproject.toml`) and
+`pixi.lock` and never runs pixi or touches the network. `--apply` (v0.2, experimental: tested only
+against a fake pixi so far) runs the proposed `pixi remove` commands and diffs the lock file.
 
 ## Install
 
@@ -33,8 +34,28 @@ pixi uproot pypi:urllib3 --json         # one JSON document on stdout
 `-e/-p` choose where targets are searched. The proposed commands always show every
 environment × platform they would change; pairs outside the filter are marked `OUTSIDE FILTER`.
 
-Exit codes: `0` report built, `1` manifest or lock file missing or unreadable, `2` bad arguments or
-unknown `-e/-p`, `3` no target found anywhere.
+Exit codes: `0` report built (or applied, target gone), `1` manifest or lock file missing or
+unreadable, or a pixi command failed, `2` bad arguments or unknown `-e/-p`, `3` no target found
+anywhere, `4` confirmation declined, `5` commands ran but a target is still in the lock file,
+`6` writing blocked.
+
+## --apply
+
+```bash
+pixi uproot conda:libfoo --apply          # asks [y/N]
+pixi uproot conda:libfoo --apply -y --json
+```
+
+Nothing is written unless all of these hold: no blocking diagnostics, the commands stay within
+`-e/-p`, every target was found and has a `conda:`/`pypi:` prefix where the name is ambiguous, no
+declaration needs manual changes, and `pixi lock --check` passes. Uncommitted changes to the
+manifest or lock file give a warning. The manifest and lock file are hashed when the plan is built
+and checked again after confirmation.
+
+Commands run one by one without a shell; pixi's output goes to stderr. If one fails, the rest are
+skipped and the report lists what ran (no rollback; run again to get a fresh plan). Afterwards the
+new lock file is compared with the old one over every environment × platform: removed, added and
+changed packages, pairs that disappeared, and where a target is still present or newly appeared.
 
 ## Example
 

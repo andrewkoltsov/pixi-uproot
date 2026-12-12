@@ -43,17 +43,21 @@ def to_json(
     results: list[PairResult],
     plan: Plan | None,
     warnings: list[str],
+    apply: dict | None = None,
+    lock_checked: bool = False,
 ) -> str:
     doc = {
         "schema_version": SCHEMA_VERSION,
         "targets": targets,
         "manifest": str(manifest),
         "lock": str(lock),
-        "lock_checked": False,
+        "lock_checked": lock_checked,
         "warnings": warnings,
         "results": [pair_json(r) for r in results],
         "plan": None if plan is None else plan.to_json(),
     }
+    if apply is not None:
+        doc["apply"] = apply
     return json.dumps(doc, indent=2, ensure_ascii=False)
 
 

@@ -1,6 +1,12 @@
 # Changelog
 
-## 0.1.0 (unreleased)
+## 0.2.0 (unreleased)
+
+- `--apply` / `-y`: run the plan through `pixi remove`, with blockers, `pixi lock --check`,
+  input hashes, confirmation, and a lock file diff over all pairs. Experimental.
+- Conda source packages (`conda_source`) and the workspace's own `{ path = "." }` package.
+
+## 0.1.0
 
 - Read-only analysis: targets, dependents, root declarations with paths, orphans, diagnostics.
 - Text and JSON (`schema_version: 1`) output.

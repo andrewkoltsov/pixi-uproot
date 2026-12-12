@@ -4,11 +4,24 @@ from __future__ import annotations
 
 import argparse
 import os
+import shutil
 import sys
 from pathlib import Path
 
 from . import __version__
 from .analyze import PairResult, Target, analyze_pair
+from .apply import (
+    EXIT_BLOCKED,
+    EXIT_DECLINED,
+    EXIT_RESIDUAL,
+    blockers,
+    diff_locks,
+    diff_text,
+    git_dirty,
+    lock_check,
+    run_commands,
+    sha256,
+)
 from .lockgraph import LockData, bind_roots
 from .manifest import active_declarations, find_manifest, load_manifest
 from .plan import build_plan
@@ -34,12 +47,17 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
     p.add_argument("-p", "--platform", action="append", default=[], help="repeatable")
     p.add_argument("--json", action="store_true", help="one JSON document on stdout")
     p.add_argument("--no-orphans", action="store_true", help="do not compute orphans")
+    p.add_argument("--apply", action="store_true", help="run the commands (v0.2, experimental)")
+    p.add_argument("-y", "--yes", action="store_true", help="do not ask for confirmation")
     p.add_argument("--version", action="version", version=f"pixi-uproot {__version__}")
     return p.parse_args(argv)
 
 
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
+    if args.apply and args.json and not args.yes:
+        print("error: --json --apply needs -y", file=sys.stderr)
+        return EXIT_USAGE
 
     manifest_path = args.manifest_path
     if manifest_path is None and os.environ.get("PIXI_IN_SHELL") and os.environ.get("PIXI_PROJECT_MANIFEST"):
@@ -109,30 +127,130 @@ def main(argv: list[str] | None = None) -> int:
         )
 
     warnings: list[str] = []
+    missing: list[str] = []
+    ambiguous: list[str] = []
     for t in targets:
         found = [k for k in t.keys() if k in seen_keys]
         if not found:
+            missing.append(str(t))
             warnings.append(f"{t} not found in any selected environment/platform")
         elif t.kind is None and len(found) > 1:
+            ambiguous.append(str(t))
             warnings.append(
                 f"{t} matches both conda:{t.name} and pypi:{t.name}; use a conda: or pypi: prefix to pick one"
             )
 
+    target_strs = [str(t) for t in targets]
     if not seen_keys:
         for w in warnings:
             print(f"warning: {w}", file=sys.stderr)
         if args.json:
-            print(to_json([str(t) for t in targets], manifest_path, lock_path, results, None, warnings))
+            print(to_json(target_strs, manifest_path, lock_path, results, None, warnings))
         return EXIT_NOT_FOUND
 
     plan = build_plan(manifest, manifest_path, results, all_pairs, presence)
+    if args.apply:
+        return run_apply(
+            args, targets, manifest_path, lock_path, lock, results, plan, warnings, missing, ambiguous
+        )
     if args.json:
-        print(to_json([str(t) for t in targets], manifest_path, lock_path, results, plan, warnings))
+        print(to_json(target_strs, manifest_path, lock_path, results, plan, warnings))
         for w in warnings:
             print(f"warning: {w}", file=sys.stderr)
     else:
         print(to_text(results, plan, warnings))
     return EXIT_OK
+
+
+def run_apply(
+    args, targets, manifest_path, lock_path, lock, results, plan, warnings, missing, ambiguous
+) -> int:
+    target_strs = [str(t) for t in targets]
+    state: dict = {"blocked": None, "git_dirty": [], "execution": None, "diff": None}
+    diff_lines: list[str] = []
+
+    def emit(lock_checked: bool = False) -> None:
+        if args.json:
+            print(
+                to_json(target_strs, manifest_path, lock_path, results, plan, warnings, state, lock_checked)
+            )
+        else:
+            if state["blocked"]:
+                print("Not applied:", file=sys.stderr)
+                for r in state["blocked"]:
+                    print(f"  - {r}", file=sys.stderr)
+            ex = state["execution"]
+            if ex is not None:
+                print("Done:" if ex["failed"] is None else "Execution stopped:")
+                for argv in ex["done"]:
+                    print("  ok      " + " ".join(argv))
+                if ex["failed"]:
+                    print("  FAILED  " + " ".join(ex["failed"]))
+                    print("    " + ex["failed_stderr"].replace("\n", "\n    "))
+                for argv in ex["not_run"]:
+                    print("  skipped " + " ".join(argv))
+            if state["diff"] is not None:
+                print("\n".join(diff_lines))
+
+    if not args.json:
+        print(to_text(results, plan, warnings))
+        print()
+
+    reasons = blockers(plan, missing, ambiguous)
+    if reasons:
+        state["blocked"] = reasons
+        emit()
+        return EXIT_BLOCKED
+
+    pixi = shutil.which("pixi")
+    if pixi is None:
+        print("error: pixi not found on PATH", file=sys.stderr)
+        return EXIT_ERROR
+    ok, err = lock_check(pixi, manifest_path)
+    if not ok:
+        state["blocked"] = [f"pixi.lock is not up to date with the manifest (pixi lock --check): {err}"]
+        emit()
+        return EXIT_BLOCKED
+
+    state["git_dirty"] = git_dirty([manifest_path, lock_path])
+    for f in state["git_dirty"]:
+        print(f"warning: uncommitted changes in {f}", file=sys.stderr)
+    hashes = (sha256(manifest_path), sha256(lock_path))
+
+    if not args.yes:
+        print(
+            "pixi will re-solve after each command; versions of other packages may change.", file=sys.stderr
+        )
+        print(f"Run {len(plan.commands)} command(s)? [y/N] ", end="", file=sys.stderr, flush=True)
+        if sys.stdin.readline().strip().lower() not in ("y", "yes"):
+            return EXIT_DECLINED
+
+    if (sha256(manifest_path), sha256(lock_path)) != hashes:
+        state["blocked"] = ["manifest or pixi.lock changed after the plan was built; run again"]
+        emit(lock_checked=True)
+        return EXIT_BLOCKED
+
+    ex = run_commands(pixi, plan)
+    state["execution"] = ex.to_json()
+    if ex.failed is not None:
+        state["files_changed"] = {
+            "manifest": sha256(manifest_path) != hashes[0],
+            "lock": sha256(lock_path) != hashes[1],
+        }
+        emit(lock_checked=True)
+        return EXIT_ERROR
+
+    try:
+        new_lock = LockData(lock_path)
+    except Exception as exc:
+        state["blocked"] = [f"cannot read the new pixi.lock: {exc}"]
+        emit(lock_checked=True)
+        return EXIT_ERROR
+    diff = diff_locks(lock, new_lock, targets)
+    state["diff"] = diff.to_json()
+    diff_lines.extend(diff_text(diff))
+    emit(lock_checked=True)
+    return EXIT_RESIDUAL if diff.target_left else EXIT_OK
 
 
 if __name__ == "__main__":
