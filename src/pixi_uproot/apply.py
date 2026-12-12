@@ -17,9 +17,10 @@ EXIT_DECLINED, EXIT_RESIDUAL, EXIT_BLOCKED = 4, 5, 6
 
 
 def sha256(path: Path) -> str | None:
+    """None if the file is missing or unreadable."""
     try:
         return hashlib.sha256(path.read_bytes()).hexdigest()
-    except FileNotFoundError:
+    except OSError:
         return None
 
 

@@ -22,7 +22,7 @@ from .apply import (
     run_commands,
     sha256,
 )
-from .lockgraph import LockData, bind_roots
+from .lockgraph import LockData, apply_declaration_markers, bind_roots
 from .manifest import active_declarations, find_manifest, load_manifest
 from .plan import build_plan
 from .report import to_json, to_text
@@ -73,10 +73,10 @@ def main(argv: list[str] | None = None) -> int:
         print(f"error: {lock_path} not found; run `pixi lock` first", file=sys.stderr)
         return EXIT_ERROR
 
-    # Hashed before reading, so any later change (during analysis, `pixi lock --check` or the
-    # prompt) is caught before writing.
-    hashes = (sha256(manifest_path), sha256(lock_path))
     try:
+        # --apply: hashed before reading, so any later change (during analysis,
+        # `pixi lock --check` or the prompt) is caught before writing.
+        hashes = (sha256(manifest_path), sha256(lock_path)) if args.apply else None
         manifest = load_manifest(manifest_path)
         lock = LockData(lock_path)
     except Exception as exc:  # unreadable TOML or lock file
@@ -105,11 +105,15 @@ def main(argv: list[str] | None = None) -> int:
     results: list[PairResult] = []
     presence: dict[tuple[str, str], bool] = {}
     seen_keys: set[tuple[str, str]] = set()
+    active_by_pair: dict[tuple[str, str], list] = {}
     for e, p in all_pairs:
         if e not in manifest.environments:
             decls, diags = [], []
         else:
             decls, diags = active_declarations(manifest, e, p)
+            decls, marker_diags = apply_declaration_markers(decls, lock.marker_environment(e, p))
+            diags = [*diags, *marker_diags]
+        active_by_pair[(e, p)] = decls
         root_extras: dict[str, set[str]] = {}
         for d in decls:
             if d.kind == "pypi" and d.extras:
@@ -155,7 +159,7 @@ def main(argv: list[str] | None = None) -> int:
             print(to_json(target_strs, manifest_path, lock_path, results, None, warnings))
         return EXIT_NOT_FOUND
 
-    plan = build_plan(manifest, manifest_path, results, all_pairs, presence)
+    plan = build_plan(manifest, manifest_path, results, active_by_pair, presence)
     if args.apply:
         return run_apply(
             args, targets, manifest_path, lock_path, lock, results, plan, warnings, missing, ambiguous, hashes
@@ -239,8 +243,10 @@ def run_apply(
         if sys.stdin.readline().strip().lower() not in ("y", "yes"):
             return EXIT_DECLINED
 
-    if (sha256(manifest_path), sha256(lock_path)) != hashes:  # sha256: None for a missing file
-        state["blocked"] = ["manifest or pixi.lock changed after the plan was built; run again"]
+    if (sha256(manifest_path), sha256(lock_path)) != hashes:  # None: gone or unreadable
+        state["blocked"] = [
+            "manifest or pixi.lock changed (or became unreadable) after the plan was built; run again"
+        ]
         emit(lock_checked=True)
         return EXIT_BLOCKED
 

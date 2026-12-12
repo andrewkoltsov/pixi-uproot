@@ -78,6 +78,7 @@ class Declaration:
     environment: str | None = None  # set for dependencies declared inside [environments.<env>]
     self_package: bool = False  # `{ path = "." }`: the workspace's own package
     extras: tuple[str, ...] = ()  # PyPI extras requested by the declaration, normalized
+    marker: str | None = None  # PEP 508 environment marker of the declaration
 
     def to_json(self) -> dict:
         return {

@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from .analyze import PairResult
-from .manifest import Manifest, active_declarations
+from .manifest import DEFAULT, Manifest
 from .model import Declaration
 
 # `--host`/`--build` are missing from `pixi remove --help` but work (checked on pixi 0.86), with
@@ -111,9 +111,10 @@ def build_plan(
     manifest: Manifest,
     manifest_path: Path,
     results: list[PairResult],
-    all_pairs: list[tuple[str, str]],
+    active_by_pair: dict[tuple[str, str], list[Declaration]],
     target_presence: dict[tuple[str, str], bool],
 ) -> Plan:
+    """active_by_pair: the declarations active in every pair of the lock file (markers applied)."""
     plan = Plan()
     in_filter = {(r.environment, r.platform) for r in results}
 
@@ -127,20 +128,26 @@ def build_plan(
 
     # Where each declaration is active across the whole workspace.
     active_in: dict[str, list[tuple[str, str]]] = defaultdict(list)
-    for env, plat in all_pairs:
-        active, _ = active_declarations(manifest, env, plat)
-        for d in active:
+    for pair_key in sorted(active_by_pair):
+        for d in active_by_pair[pair_key]:
             if d.toml_path in decls:
-                active_in[d.toml_path].append((env, plat))
+                active_in[d.toml_path].append(pair_key)
+
+    planned: dict[str, tuple[str, ...]] = {}
+    for path in sorted(decls):
+        flags, reason = flags_for(decls[path], manifest.declarations)
+        if flags is None:
+            plan.manual.append((decls[path], reason))
+        else:
+            planned[path] = tuple(flags)
+
+    for path, reason in sorted(_would_vanish(manifest, set(planned)).items()):
+        del planned[path]
+        plan.manual.append((decls[path], reason))
 
     groups: dict[tuple[str, ...], list[Declaration]] = defaultdict(list)
-    for path in sorted(decls):
-        d = decls[path]
-        flags, reason = flags_for(d, manifest.declarations)
-        if flags is None:
-            plan.manual.append((d, reason))
-        else:
-            groups[tuple(flags)].append(d)
+    for path, flags in planned.items():
+        groups[flags].append(decls[path])
 
     for flags, ds in sorted(groups.items()):
         names = sorted({d.name for d in ds})
@@ -151,14 +158,35 @@ def build_plan(
         ]
         plan.commands.append(Command(argv, ds, scope))
 
-    removed = {d.toml_path for c in plan.commands for d in c.declarations}
+    plan.exceeds_filter = any(not s.in_filter for c in plan.commands for s in c.scope)
+    return plan
+
+
+def _would_vanish(manifest: Manifest, removed: set[str]) -> dict[str, str]:
+    """Planned declarations whose removal would delete a feature or an environment that is still
+    in use: pixi 0.86 drops a feature (or an inline-only environment) with its last dependency and
+    leaves the references to it, so the workspace no longer loads. toml path -> reason."""
+    out: dict[str, str] = {}
+    used: dict[str, list[str]] = defaultdict(list)
+    for env, features in manifest.environments.items():
+        for f in features:
+            used[f].append(env)
+    for feature, envs in sorted(used.items()):
+        if feature == DEFAULT or feature in manifest.features_with_settings:
+            continue
+        own = [d.toml_path for d in manifest.declarations if d.feature == feature and d.environment is None]
+        if own and set(own) <= removed:
+            for path in own:
+                out[path] = (
+                    f"removes the last dependency of feature {feature}, used by environment(s) "
+                    f"{', '.join(sorted(envs))}; pixi would drop the feature and leave them broken"
+                )
     for env in sorted(manifest.inline_only_environments):
         inline = [d.toml_path for d in manifest.declarations if d.environment == env]
         if inline and set(inline) <= removed:
-            plan.notes.append(
-                f"environment {env} is defined only by the inline dependencies removed here: "
-                "pixi drops it from the manifest, and `pixi lock` then drops it from pixi.lock"
-            )
-
-    plan.exceeds_filter = any(not s.in_filter for c in plan.commands for s in c.scope)
-    return plan
+            for path in inline:
+                out[path] = (
+                    f"removes the last inline dependency of environment {env}, which has nothing else; "
+                    "pixi would drop the environment from the manifest but not from pixi.lock"
+                )
+    return out

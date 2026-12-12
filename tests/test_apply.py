@@ -153,6 +153,8 @@ platforms = ["linux-64"]
 a = "*"
 [feature.f.dependencies]
 b = "*"
+[feature.f.tasks]
+run = "b"
 [target.linux-64.dependencies]
 c = "*"
 [environments]
@@ -207,6 +209,26 @@ def test_apply_stale_inputs(tmp_path, capsys, monkeypatch, fake_pixi):
     monkeypatch.setattr(sys, "stdin", EditWhileAsking())
     assert main(["libfoo", "--manifest-path", str(m), "--apply"]) == 6
     assert [c[0] for c in fake_pixi()] == ["lock"]
+
+
+def test_apply_manifest_unreadable_before_writing(tmp_path, capsys, monkeypatch, fake_pixi):
+    m = workspace(tmp_path, SHARED, shared_envs())
+    ran = []
+    real = Path.read_bytes
+
+    def deny(self):
+        if self == m:
+            raise PermissionError(13, "Permission denied", str(self))
+        return real(self)
+
+    def lock_ok_then_deny(pixi, manifest):
+        monkeypatch.setattr(Path, "read_bytes", deny)
+        return True, ""
+
+    monkeypatch.setattr("pixi_uproot.cli.lock_check", lock_ok_then_deny)
+    monkeypatch.setattr("pixi_uproot.cli.run_commands", lambda *a: ran.append(a))
+    assert main(["libfoo", "--manifest-path", str(m), "--apply", "-y"]) == 6
+    assert ran == []
 
 
 @pytest.mark.parametrize("which", ["pixi.toml", "pixi.lock"])

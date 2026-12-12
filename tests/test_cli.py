@@ -45,6 +45,9 @@ python = "3.12.*"
 [feature.common.dependencies]
 app = "*"
 
+[feature.common.tasks]
+serve = "app"
+
 [feature.prodf.dependencies]
 gunicorn = "*"
 
@@ -333,6 +336,8 @@ def test_pyproject(tmp_path, capsys):
     dependencies = ["Requests>=2"]
     [project.optional-dependencies]
     test = ["pytest"]
+    [tool.pixi.feature.test.tasks]
+    t = "pytest"
     [tool.pixi.workspace]
     channels = ["conda-forge"]
     platforms = ["linux-64"]
@@ -454,6 +459,8 @@ def test_host_and_build_tables(tmp_path, capsys):
     zlib = "*"
     [feature.tools.build-dependencies]
     cmake = "*"
+    [feature.tools.tasks]
+    configure = "cmake ."
     [target.linux-64.build-dependencies]
     ninja = "*"
     [environments]
@@ -615,7 +622,7 @@ def test_own_editable_package_is_not_removed(tmp_path, capsys):
     ]
 
 
-def test_note_when_inline_only_environment_disappears(tmp_path, capsys):
+def test_emptying_inline_only_environment_is_manual(tmp_path, capsys):
     manifest = """
     [workspace]
     channels = ["conda-forge"]
@@ -631,9 +638,87 @@ def test_note_when_inline_only_environment_disappears(tmp_path, capsys):
     envs = {"default": {"linux-64": []}, "solo": {"linux-64": pkgs}, "kept": {"linux-64": pkgs}}
     m = workspace(tmp_path, manifest, envs)
     code, doc = run_json(capsys, m, "libfoo")
-    assert len(doc["plan"]["commands"]) == 2
-    [note] = doc["plan"]["notes"]
-    assert note.startswith("environment solo ")
+    [cmd] = doc["plan"]["commands"]
+    assert cmd["argv"][5:] == ["--environment", "kept", "app"]
+    [item] = doc["plan"]["manual"]
+    assert item["declaration"]["environment"] == "solo" and "drop the environment" in item["reason"]
+
+
+@pytest.mark.parametrize(
+    "manifest",
+    [
+        """
+        [project]
+        name = "demo"
+        version = "0.1"
+        [project.optional-dependencies]
+        test = ["six"]
+        [tool.pixi.workspace]
+        channels = ["conda-forge"]
+        platforms = ["linux-64"]
+        [tool.pixi.environments]
+        test = ["test"]
+        """,
+        """
+        [project]
+        name = "demo"
+        version = "0.1"
+        [tool.pixi.workspace]
+        channels = ["conda-forge"]
+        platforms = ["linux-64"]
+        [tool.pixi.feature.test.pypi-dependencies]
+        six = "*"
+        [tool.pixi.environments]
+        test = ["test"]
+        """,
+    ],
+)
+def test_emptying_a_used_feature_is_manual(tmp_path, capsys, manifest):
+    envs = {"default": {"linux-64": [PY]}, "test": {"linux-64": [PY, pypi("six")]}}
+    m = workspace(tmp_path, manifest, envs, name="pyproject.toml")
+    code, doc = run_json(capsys, m, "six")
+    assert doc["plan"]["commands"] == []
+    [item] = doc["plan"]["manual"]
+    assert "feature test" in item["reason"]
+    assert main(["six", "--manifest-path", str(m), "--apply", "-y"]) == 6
+
+
+def test_emptying_a_feature_across_two_commands_is_manual(tmp_path, capsys):
+    manifest = """
+    [workspace]
+    channels = ["conda-forge"]
+    platforms = ["linux-64"]
+    [feature.f.dependencies]
+    a = "*"
+    [feature.f.pypi-dependencies]
+    b = "*"
+    [environments]
+    x = ["f"]
+    """
+    pkgs = [PY, conda("a", depends=["libfoo"]), conda("libfoo"), pypi("b", requires=["libfoo"])]
+    m = workspace(tmp_path, manifest, {"default": {"linux-64": [PY]}, "x": {"linux-64": pkgs}})
+    code, doc = run_json(capsys, m, "conda:libfoo")
+    assert doc["plan"]["commands"] == []
+    assert len(doc["plan"]["manual"]) == 2
+
+
+def test_feature_with_a_target_task_survives(tmp_path, capsys):
+    manifest = """
+    [workspace]
+    channels = ["conda-forge"]
+    platforms = ["linux-64"]
+    [feature.f.dependencies]
+    a = "*"
+    [feature.f.target.linux-64.tasks]
+    hi = "echo hi"
+    [environments]
+    x = ["f"]
+    """
+    pkgs = [conda("a", depends=["libfoo"]), conda("libfoo")]
+    m = workspace(tmp_path, manifest, {"default": {"linux-64": []}, "x": {"linux-64": pkgs}})
+    code, doc = run_json(capsys, m, "libfoo")
+    assert doc["plan"]["manual"] == []
+    assert len(doc["plan"]["commands"]) == 1
 
 
 def test_no_note_when_environment_keeps_other_settings(tmp_path, capsys):
@@ -727,3 +812,96 @@ def test_inline_host_dependencies_are_manual(tmp_path, capsys):
     assert doc["plan"]["commands"] == []
     [item] = doc["plan"]["manual"]
     assert "--environment" in item["reason"]
+
+
+def test_declaration_marker_false_for_the_pair(tmp_path, capsys):
+    manifest = """
+    [project]
+    name = "demo"
+    version = "0.1"
+    dependencies = ["requests", "urllib3; sys_platform == 'win32'", "a[fast]; sys_platform == 'win32'"]
+    [tool.pixi.workspace]
+    channels = ["conda-forge"]
+    platforms = ["linux-64", "win-64"]
+    """
+    linux = [
+        PY,
+        pypi("requests", requires=["urllib3", "a"]),
+        pypi("urllib3"),
+        pypi("a", requires=['d; extra == "fast"']),
+        pypi("d"),
+    ]
+    envs = {"default": {"linux-64": linux, "win-64": linux}}
+    m = workspace(tmp_path, manifest, envs, name="pyproject.toml")
+    code, doc = run_json(capsys, m, "pypi:urllib3", "-p", "linux-64")
+    assert [h["declarations"][0]["toml_path"] for h in pair(doc, "default", "linux-64")["roots_hit"]] == [
+        "project.dependencies[0]"
+    ]
+    [cmd] = doc["plan"]["commands"]
+    assert cmd["argv"][5:] == ["--pypi", "requests"]
+    code, doc = run_json(capsys, m, "pypi:d", "-p", "linux-64")  # a[fast] is not active on linux
+    assert doc["results"][0]["roots_hit"] == []
+    code, doc = run_json(capsys, m, "pypi:urllib3")  # on win-64 the declaration is a root
+    [cmd] = doc["plan"]["commands"]
+    assert cmd["argv"][5:] == ["--pypi", "requests", "urllib3"]
+    assert [s["pair"] for s in cmd["scope"]] == ["default/linux-64", "default/win-64"]
+
+
+@pytest.mark.parametrize(
+    "marker",
+    [
+        'platform_release > "6" and platform_release < "7"',
+        'platform_release >= "6" and platform_version != "x"',
+        'platform_version == "a" or platform_release == "b"',
+    ],
+)
+def test_unknown_marker_fields_three_valued(tmp_path, capsys, marker):
+    manifest = """
+    [workspace]
+    channels = ["conda-forge"]
+    platforms = ["linux-64"]
+    [pypi-dependencies]
+    a = "*"
+    b = "*"
+    """
+    pkgs = [PY, pypi("a", requires=[f"d ; {marker}"]), pypi("b", requires=["d"]), pypi("d")]
+    m = workspace(tmp_path, manifest, {"default": {"linux-64": pkgs}})
+    code, doc = run_json(capsys, m, "pypi:d")
+    r = doc["results"][0]
+    assert sorted(h["node"]["name"] for h in r["roots_hit"]) == ["a", "b"]
+    assert "marker_undetermined" in [d["code"] for d in r["diagnostics"]]
+    assert doc["plan"]["apply_blockers"]
+
+
+def test_known_false_branch_decides_despite_unknown_field(tmp_path, capsys):
+    manifest = """
+    [workspace]
+    channels = ["conda-forge"]
+    platforms = ["linux-64"]
+    [pypi-dependencies]
+    a = "*"
+    b = "*"
+    """
+    marker = 'sys_platform == "win32" and platform_release > "6"'
+    pkgs = [PY, pypi("a", requires=[f"d ; {marker}"]), pypi("b", requires=["d"]), pypi("d")]
+    m = workspace(tmp_path, manifest, {"default": {"linux-64": pkgs}})
+    code, doc = run_json(capsys, m, "pypi:d")
+    r = doc["results"][0]
+    assert [h["node"]["name"] for h in r["roots_hit"]] == ["b"]
+    assert "marker_undetermined" not in [d["code"] for d in r["diagnostics"]]
+
+
+def test_unreadable_manifest_is_an_error_not_a_traceback(tmp_path, capsys, monkeypatch):
+    m = workspace(tmp_path, SHARED, shared_envs())
+    real = Path.read_bytes
+
+    def deny(self):
+        if self == m:
+            raise PermissionError(13, "Permission denied", str(self))
+        return real(self)
+
+    monkeypatch.setattr(Path, "read_text", lambda self, *a, **k: deny(self).decode())
+    monkeypatch.setattr(Path, "read_bytes", deny)
+    assert main(["libfoo", "--manifest-path", str(m)]) == 1
+    assert main(["libfoo", "--manifest-path", str(m), "--apply", "-y"]) == 1
+    assert "Permission denied" in capsys.readouterr().err

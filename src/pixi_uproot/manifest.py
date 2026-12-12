@@ -30,6 +30,9 @@ class Manifest:
     # environments defined only by inline dependency tables: pixi drops the environment from the
     # manifest when the last of them is removed
     inline_only_environments: set[str] = field(default_factory=set)
+    # named features with more than dependency tables (tasks, channels, [dev], ...): they survive
+    # the removal of all their dependencies
+    features_with_settings: set[str] = field(default_factory=set)
 
 
 def find_manifest(start: Path) -> Path | None:
@@ -84,6 +87,8 @@ def load_manifest(path: Path) -> Manifest:
     _read_feature(pixi, DEFAULT, prefix, m)
     for fname, ftable in pixi.get("feature", {}).items():
         _read_feature(ftable, fname, f"{prefix}feature.{fname}.", m)
+        if isinstance(ftable, dict) and not _only_dependencies(ftable):
+            m.features_with_settings.add(fname)
 
     m.environments = _read_environments(pixi.get("environments"), prefix, m)
     return m
@@ -242,8 +247,11 @@ def _add_pep508(spec: str, feature: str, table: str, toml_path: str, m: Manifest
         )
         return
     extras = tuple(sorted(canonicalize_name(e) for e in req.extras))
+    marker = str(req.marker) if req.marker is not None else None
     m.declarations.append(
-        Declaration("pypi", canonicalize_name(req.name), feature, table, None, toml_path, extras=extras)
+        Declaration(
+            "pypi", canonicalize_name(req.name), feature, table, None, toml_path, extras=extras, marker=marker
+        )
     )
 
 
@@ -251,7 +259,7 @@ DEPENDENCY_TABLES = {"dependencies", "pypi-dependencies", "host-dependencies", "
 
 
 def _only_dependencies(env: dict) -> bool:
-    """True if an inline environment holds dependency tables and nothing else (targets included)."""
+    """True if a feature or inline environment holds dependency tables and nothing else."""
     if not env or not set(env) <= DEPENDENCY_TABLES | {"target"}:
         return False
     targets = env.get("target", {})

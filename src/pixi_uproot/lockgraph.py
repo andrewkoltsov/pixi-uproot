@@ -7,12 +7,12 @@ import re
 from collections import deque
 from pathlib import Path
 
-from packaging.markers import UndefinedEnvironmentName
+from packaging.markers import Marker, UndefinedEnvironmentName
 from packaging.requirements import InvalidRequirement, Requirement
 from packaging.utils import canonicalize_name
 from rattler import LockFile, MatchSpec
 
-from .model import Diagnostic, Graph, Node, NodeKey
+from .model import Declaration, Diagnostic, Graph, Node, NodeKey
 
 # platform os part -> (sys_platform, platform_system, os_name)
 _OS = {
@@ -65,6 +65,14 @@ class LockData:
             for p in env.platforms():
                 out.append((name, str(p)))
         return sorted(out)
+
+    def marker_environment(self, environment: str, platform: str) -> dict[str, str] | None:
+        env = self.lock.environment(environment)
+        plat = next(p for p in env.platforms() if str(p) == platform)
+        for r in env.conda_repodata_records_for_platform(plat) or []:
+            if r.name.normalized == "python":
+                return marker_environment(platform, str(r.version))
+        return None
 
     def graph(self, environment: str, platform: str, root_extras: dict[str, set[str]] | None = None) -> Graph:
         """root_extras: PyPI name -> extras the manifest requests for it in this pair."""
@@ -285,37 +293,109 @@ def _add_pypi_edges(
 
 def _marker_applies(req: Requirement, extras: set[str], menv: dict[str, str] | None) -> tuple[bool, bool]:
     """(applies, undetermined) for a requirement under any of the given extras ("" = none)."""
-    if req.marker is None:
+    return marker_applies(req.marker, extras, menv)
+
+
+def apply_declaration_markers(
+    decls: list[Declaration], menv: dict[str, str] | None
+) -> tuple[list[Declaration], list[Diagnostic]]:
+    """Drop declarations whose PEP 508 marker is false for the pair; flag undetermined ones."""
+    out: list[Declaration] = []
+    diags: list[Diagnostic] = []
+    for d in decls:
+        if d.marker is None:
+            out.append(d)
+            continue
+        applies, undetermined = marker_applies(Marker(d.marker), {""}, menv)
+        if not applies:
+            continue
+        out.append(d)
+        if undetermined:
+            diags.append(
+                Diagnostic(
+                    "marker_undetermined",
+                    f"marker {d.marker!r} of the declaration could not be evaluated",
+                    d.toml_path,
+                    ((d.kind, d.name),),
+                )
+            )
+    return out, diags
+
+
+def marker_applies(marker: Marker | None, extras: set[str], menv: dict[str, str] | None) -> tuple[bool, bool]:
+    """(applies, undetermined) of a marker under any of the given extras ("" = none).
+
+    Fields the target pair does not fix (platform_release, platform_version; everything but
+    `extra` when the pair has no python) are unknown: comparisons on them are evaluated with
+    three-valued logic, and an unknown result keeps the edge as undetermined."""
+    if marker is None:
         return ("" in extras), False
-    if menv is None and _ENV_VAR.search(str(req.marker)):
-        # No python in the pair: the marker depends on values we do not know.
-        return True, True
-    # platform_release / platform_version are not known for a target pair: try the literals of the
-    # marker and two extremes; if the result depends on them, keep the edge and flag it.
-    probes = [{}]
-    text = str(req.marker)
-    if _UNKNOWN_VAR.search(text):
-        values = {"0", "99999.0", *re.findall(r"[\"']([^\"']*)[\"']", text)}
-        probes = [dict.fromkeys(_UNKNOWN_FIELDS, v) for v in sorted(values)]
+    unknown = set(_UNKNOWN_FIELDS) if menv is not None else set(_ALL_FIELDS)
     results = set()
-    for probe in probes:
-        hit = False
-        for extra in sorted(extras):
-            env = {**(menv or {}), **probe, "extra": extra}
-            try:
-                if req.marker.evaluate(env):
-                    hit = True
-                    break
-            except UndefinedEnvironmentName:
-                return True, True
-        results.add(hit)
-    if len(results) > 1:
+    for extra in sorted(extras):
+        env = {**(menv or {}), "extra": extra}
+        results.add(_eval3(marker, env, unknown))
+    if True in results:
+        return True, False
+    if None in results:
         return True, True
-    return results.pop(), False
+    return False, False
+
+
+def _eval3(marker: Marker, env: dict[str, str], unknown: set[str]) -> bool | None:
+    tree = getattr(marker, "_markers", None)
+    if not isinstance(tree, list):  # packaging internals changed: be conservative
+        return None if _ENV_VAR.search(str(marker)) else marker.evaluate(env)
+    try:
+        return _eval_tree(tree, env, unknown)
+    except (AttributeError, TypeError, ValueError, UndefinedEnvironmentName):
+        return None
+
+
+def _eval_tree(tree: list, env: dict[str, str], unknown: set[str]) -> bool | None:
+    """Kleene logic over packaging's marker tree: `and` binds tighter than `or`."""
+    groups: list[list[bool | None]] = [[]]
+    for item in tree:
+        if item == "or":
+            groups.append([])
+        elif item == "and":
+            continue
+        elif isinstance(item, list):
+            groups[-1].append(_eval_tree(item, env, unknown))
+        else:
+            lhs, op, rhs = item
+            names = {x.value for x in (lhs, rhs) if type(x).__name__ == "Variable"}
+            if names & unknown:
+                groups[-1].append(None)
+            else:
+                atom = Marker(f"{lhs.serialize()} {op.serialize()} {rhs.serialize()}")
+                groups[-1].append(atom.evaluate(env))
+    values = [_and3(g) for g in groups]
+    if True in values:
+        return True
+    return None if None in values else False
+
+
+def _and3(values: list[bool | None]) -> bool | None:
+    if False in values:
+        return False
+    return None if None in values else True
 
 
 _UNKNOWN_FIELDS = ("platform_release", "platform_version")
-_UNKNOWN_VAR = re.compile(r"\b(platform_release|platform_version)\b")
+_ALL_FIELDS = (
+    "python_version",
+    "python_full_version",
+    "implementation_name",
+    "implementation_version",
+    "platform_python_implementation",
+    "sys_platform",
+    "platform_system",
+    "os_name",
+    "platform_machine",
+    "platform_release",
+    "platform_version",
+)
 _ENV_VAR = re.compile(
     r"\b(python_version|python_full_version|implementation_name|implementation_version|"
     r"platform_python_implementation|sys_platform|platform_system|os_name|platform_machine|"

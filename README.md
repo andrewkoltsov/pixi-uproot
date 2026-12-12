@@ -108,8 +108,8 @@ roots_hit = R ∩ affected
 | Where the dependency is declared | Analysis | Command preview |
 | --- | --- | --- |
 | `[dependencies]`, `[pypi-dependencies]` | yes | `pixi remove [--pypi]` |
-| `[feature.<f>.…]` | yes | `--feature <f>` |
-| `[environments.<env>.…]` (inline in the environment) | yes | `--environment <env>`; a note when this removes the last inline dependency of an environment that has nothing else, since pixi then drops the environment |
+| `[feature.<f>.…]` | yes | `--feature <f>`; manual if the plan removes every dependency of a feature that environments use and that has nothing else, such as tasks (pixi would drop the feature and leave the environments broken); the same for `project.optional-dependencies` groups |
+| `[environments.<env>.…]` (inline in the environment) | yes | `--environment <env>`; manual if it is the last inline dependency of an environment that has nothing else (pixi would drop the environment) |
 | `[target.<platform>.…]` | yes | `--platform <platform>` |
 | `[target.linux/osx/win/unix.…]`, `"if(…)"` tables | yes | manual |
 | `[host-dependencies]`, `[build-dependencies]` | yes | `--host` / `--build` (not in `pixi remove --help`, checked on pixi 0.86); manual inside an environment, since pixi rejects them with `--environment` |
@@ -117,7 +117,7 @@ roots_hit = R ∩ affected
 | `[dev]` pointing at another package | no, diagnostic | — |
 | `{ path = "." }` (the workspace's own package, e.g. editable) | yes | manual: change the package's own dependencies |
 | conda source packages (`conda_source` in lock v7) | yes, depends read from the lock text | as declared |
-| `project.dependencies`, `project.optional-dependencies` | yes | `--pypi [--feature <group>]` |
+| `project.dependencies`, `project.optional-dependencies` | yes, environment markers evaluated per pair | `--pypi [--feature <group>]` |
 | `[dependency-groups]` | yes | manual: `pixi remove` ignores the `default` group, leaves emptied groups referenced, and `include-group` widens the scope |
 | `conda-pypi-map` | not read: PyPI → conda without purls is matched by name | — |
 
